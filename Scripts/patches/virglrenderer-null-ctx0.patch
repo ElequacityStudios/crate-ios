@@ -1,0 +1,27 @@
+virglrenderer main: don't crash resetting after the GL context was lost.
+
+When the GPU loses ANGLE's device, GL reports CONTEXT_LOST from then on. A
+virgl_renderer_reset after that tries to make the host's context 0 again,
+can't query the GL version, and leaves vrend_state.ctx0 NULL. The next reset,
+or virgl_renderer_cleanup, then passes that NULL to vrend_destroy_context,
+which dereferences it. The rest of vrend already handles a NULL ctx0:
+vrend_hw_switch_context and the ctx0 fence check both return early. So
+vrend_destroy_context ignores a NULL context too. GL still doesn't work
+again, but the process lives on to report it. Scripts/build-virgl.sh and
+Scripts/build-venus-mac.sh apply it.
+
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -7938,6 +7938,12 @@
+ 
+ void vrend_destroy_context(struct vrend_context *ctx)
+ {
++   /* ctx0 is NULL when remaking it failed: a reset after the GL context was
++    * lost can't query the GL version, and the next reset or fini lands here.
++    */
++   if (!ctx)
++      return;
++
+    bool switch_0 = (ctx == vrend_state.current_ctx);
+    struct vrend_context *cur = vrend_state.current_ctx;
+    if (switch_0) {
