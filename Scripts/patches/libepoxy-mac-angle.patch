@@ -1,5 +1,9 @@
 libepoxy 1.5.10 on a Mac with ANGLE, for the development harness: open
-ANGLE's libraries by name. Applied after libepoxy-ios-angle.patch, only by
+ANGLE's libraries by name, desktop GL's included, as on an iPhone. After the
+host's GPU is lost, ANGLE answers no query, so libepoxy can't tell its context
+is GLES and looks functions up in the desktop GL library. With the system's
+OpenGL there, a function looked up for the first time then crashed in a GL with
+no context. Applied after libepoxy-ios-angle.patch, only by
 Scripts/build-venus-mac.sh.
 
 --- a/src/dispatch_common.c
@@ -11,9 +15,10 @@ Scripts/build-venus-mac.sh.
 +/* crate: on a Mac, ANGLE's libraries by name, found through
 + * DYLD_LIBRARY_PATH: the development harness's GL, as on an iPhone. */
  #define GLX_LIB "/opt/X11/lib/libGL.1.dylib"
- #define OPENGL_LIB "/System/Library/Frameworks/OpenGL.framework/Versions/Current/OpenGL"
+-#define OPENGL_LIB "/System/Library/Frameworks/OpenGL.framework/Versions/Current/OpenGL"
 -#define GLES1_LIB "libGLESv1_CM.so"
 -#define GLES2_LIB "libGLESv2.so"
++#define OPENGL_LIB "libGLESv2.dylib"
 +#define EGL_LIB "libEGL.dylib"
 +#define GLES1_LIB "libGLESv2.dylib"
 +#define GLES2_LIB "libGLESv2.dylib"
