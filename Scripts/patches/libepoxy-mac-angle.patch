@@ -1,0 +1,22 @@
+libepoxy 1.5.10 on a Mac with ANGLE, for the development harness: open
+ANGLE's libraries by name. Applied after libepoxy-ios-angle.patch, only by
+Scripts/build-venus-mac.sh.
+
+--- a/src/dispatch_common.c
++++ b/src/dispatch_common.c
+@@ -187,10 +187,13 @@
+ #define GLES1_LIB "@rpath/GLESv2.framework/GLESv2"
+ #define GLES2_LIB "@rpath/GLESv2.framework/GLESv2"
+ #elif defined(__APPLE__)
++/* crate: on a Mac, ANGLE's libraries by name, found through
++ * DYLD_LIBRARY_PATH: the development harness's GL, as on an iPhone. */
+ #define GLX_LIB "/opt/X11/lib/libGL.1.dylib"
+ #define OPENGL_LIB "/System/Library/Frameworks/OpenGL.framework/Versions/Current/OpenGL"
+-#define GLES1_LIB "libGLESv1_CM.so"
+-#define GLES2_LIB "libGLESv2.so"
++#define EGL_LIB "libEGL.dylib"
++#define GLES1_LIB "libGLESv2.dylib"
++#define GLES2_LIB "libGLESv2.dylib"
+ #elif defined(__ANDROID__)
+ #define GLX_LIB "libGLESv2.so"
+ #define EGL_LIB "libEGL.so"
