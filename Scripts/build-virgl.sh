@@ -43,7 +43,8 @@ DEST="$REPO/Frameworks/GPU"
 # (4e19e999, "fix cases of wrong cursor orientation").
 PATCHES=("$REPO"/Scripts/patches/virglrenderer-angle-integer-attribs.patch
          "$REPO"/Scripts/patches/virglrenderer-border-clamp.patch
-         "$REPO"/Scripts/patches/virglrenderer-ios-moltenvk.patch)
+         "$REPO"/Scripts/patches/virglrenderer-ios-moltenvk.patch
+         "$REPO"/Scripts/patches/virglrenderer-ios-shared-memory.patch)
 DIAGNOSTIC="${VIRGL_DIAGNOSTIC:-}"
 STAMP="libepoxy $EPOXY_VERSION, virglrenderer ${VIRGL_COMMIT:0:12} with Venus, ${#PATCHES[@]} patches${DIAGNOSTIC:+, diagnostic}"
 

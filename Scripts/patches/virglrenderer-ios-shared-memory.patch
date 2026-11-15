@@ -1,0 +1,102 @@
+virglrenderer main in an iOS app: shared memory without shm_open.
+
+Venus makes shared memory with shm_open, for each context (the proxy's
+timelines) and for host-visible Vulkan memory. An iOS app's sandbox refuses
+shm_open, so creating a Venus context failed, with nothing logged. With the
+render server running as threads in the app, an unlinked file in the app's
+temporary directory does the same job, so iOS falls back to one. The proxy
+logs the fallback once, with shm_open's error, and a failure to
+allocate rather than failing silently, as warnings, which reach crate's log.
+Scripts/build-virgl.sh applies it.
+
+--- a/src/mesa/util/anon_file.h
++++ b/src/mesa/util/anon_file.h
+@@ -26,8 +26,14 @@
+ #ifndef _ANON_FILE_H_
+ #define _ANON_FILE_H_
+ 
++#include <stdbool.h>
+ #include <sys/types.h>
+ 
+ int os_create_anonymous_file(off_t size, const char *debug_name);
+ 
++/* crate: whether os_create_anonymous_file has had to fall back to an unlinked
++ * temporary file because shm_open was refused (in an iOS app's sandbox), and
++ * shm_open's errno then. Always false elsewhere. */
++bool os_anonymous_file_fell_back(int *shm_errno);
++
+ #endif
+--- a/src/mesa/util/anon_file.c
++++ b/src/mesa/util/anon_file.c
+@@ -35,6 +35,22 @@
+ #include <stdlib.h>
+ #include <unistd.h>
+ 
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#endif
++
++/* crate: see os_anonymous_file_fell_back. */
++static bool fell_back;
++static int fell_back_errno;
++
++bool
++os_anonymous_file_fell_back(int *shm_errno)
++{
++   if (fell_back && shm_errno)
++      *shm_errno = fell_back_errno;
++   return fell_back;
++}
++
+ #if defined(HAVE_MEMFD_CREATE) || defined(__FreeBSD__) ||                      \
+     defined(__OpenBSD__) || defined(__APPLE__)
+ #include <sys/mman.h>
+@@ -147,6 +163,24 @@
+      if (errno != EEXIST)
+        break;
+    }
++#if TARGET_OS_IPHONE
++   /* crate: an iOS app's sandbox refuses shm_open. Within one process, as with
++    * the thread render server, an unlinked file in the app's own temporary
++    * directory does the same job: an fd that mmap shares. */
++   if (fd < 0) {
++     const int shm_errno = errno;
++     const char *dir = getenv("TMPDIR");
++     char path[1024];
++     snprintf(path, sizeof(path), "%s/%s-XXXXXX", dir && dir[0] ? dir : "/tmp", tag);
++     fd = mkstemp(path);
++     if (fd >= 0) {
++       fcntl(fd, F_SETFD, FD_CLOEXEC);
++       unlink(path);
++       fell_back_errno = shm_errno;
++       fell_back = true;
++     }
++   }
++#endif
+ #elif defined(__OpenBSD__)
+    char template[] = "/tmp/mesa-XXXXXXXXXX";
+    fd = shm_mkstemp(template);
+--- a/src/proxy/proxy_context.c
++++ b/src/proxy/proxy_context.c
+@@ -646,8 +646,20 @@
+ {
+    const size_t shmem_size = sizeof(*ctx->timeline_seqnos) * PROXY_CONTEXT_TIMELINE_COUNT;
+    ctx->shmem.fd = alloc_memfd("proxy-ctx", shmem_size, &ctx->shmem.ptr);
+-   if (ctx->shmem.fd < 0)
++   if (ctx->shmem.fd < 0) {
++      /* crate: say why, rather than failing the context silently. */
++      virgl_warn("proxy: failed to allocate the context's shared memory: %s", strerror(errno));
+       return false;
++   }
++
++   /* crate: say once when shared memory comes from temporary files. */
++   static bool told;
++   int shm_errno;
++   if (!told && os_anonymous_file_fell_back(&shm_errno)) {
++      told = true;
++      virgl_warn("proxy: shm_open was refused (%s): shared memory comes from temporary files",
++                 strerror(shm_errno));
++   }
+ 
+    ctx->shmem.size = shmem_size;
+ 
