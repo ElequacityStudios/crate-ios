@@ -197,13 +197,16 @@ final class MachineRunner {
         ].map { "systemd.mask=\($0)" }).joined(separator: " ")
 
         /// 3D on an iPhone, where the app embeds virglrenderer, ANGLE and
-        /// MoltenVK (Scripts/build-virgl.sh and the rest); crate falls back to
-        /// 2D, saying so in the log, if they don't load. The Simulator has none
-        /// of them.
+        /// MoltenVK (Scripts/build-virgl.sh and the rest): the guest's OpenGL
+        /// through virgl, and its Vulkan through Venus. crate falls back to
+        /// virgl alone if Venus doesn't start, and to 2D if virgl doesn't,
+        /// saying so in the log. The Simulator has none of them. The launch
+        /// argument `--gpu=virgl` leaves Venus out, to compare the two.
         #if targetEnvironment(simulator)
         static let gpu = CRATE_GPU_2D
         #else
-        static let gpu = CRATE_GPU_VIRGL
+        static let gpu = ProcessInfo.processInfo.arguments.contains("--gpu=virgl")
+            ? CRATE_GPU_VIRGL : CRATE_GPU_VENUS
         #endif
     }
 
