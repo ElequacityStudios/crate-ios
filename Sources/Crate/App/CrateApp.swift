@@ -16,6 +16,12 @@ struct CrateApp: App {
     private let options: LaunchOptions
 
     init() {
+        // When the GPU recovers from a fault or a hang anywhere in the app,
+        // Metal discards every queue's work in flight, ANGLE's too. MoltenVK
+        // would then count ANGLE's device as lost, and the guest's OpenGL, its
+        // desktop, would stop until the app started again. Resumed, it only
+        // loses those frames. Set before anything loads MoltenVK.
+        setenv("MVK_CONFIG_RESUME_LOST_DEVICE", "1", 0)
         AppLog.begin()
         MemoryLog.watchWarnings()
         let memory = MemoryReport()
