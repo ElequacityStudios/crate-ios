@@ -1,0 +1,93 @@
+virglrenderer main on macOS and iOS: keep each context's socket until the
+context is destroyed.
+
+The render server makes a socket pair for each new context, sends one end to
+the proxy with SCM_RIGHTS, and closes its own copy at once. For that moment
+the socket's only reference is the message in flight. macOS's unix-domain
+garbage collection runs whenever a unix socket closes, which context teardown
+does all the time. It can then flush that socket while the proxy is
+receiving it, shutting down its receiving side. The proxy reads end-of-file
+from the brand-new context, the context's first reply fails with EINVAL, and
+the guest's vkCreateInstance gets OUT_OF_HOST_MEMORY. A plain test that passes
+sockets this way while other threads open and close unix sockets broke 408
+of 200,000. With the sender keeping its copy until the receiver had used it,
+none broke. Under load with two machines, about 1 in 600 Venus contexts
+failed this way.
+
+So on Apple systems the server keeps its copy in the context's record and
+closes it when the context is destroyed, before waiting for the worker, which
+reads until the far end is closed. Scripts/build-virgl.sh and
+Scripts/build-venus-mac.sh apply it.
+
+--- a/server/render_client.c
++++ b/server/render_client.c
+@@ -23,6 +23,10 @@
+ struct render_context_record {
+    uint32_t ctx_id;
+    struct render_worker *worker;
++   /* Apple: the server's copy of the context socket's far end, kept until the
++    * context is destroyed (see render_client_dispatch_create_context)
++    */
++   int remote_fd;
+ 
+    struct list_head head;
+ };
+@@ -47,8 +51,11 @@
+    render_worker_jail_detach_workers(srv->worker_jail);
+ 
+    list_for_each_entry_safe (struct render_context_record, rec, &client->context_records,
+-                             head)
++                             head) {
++      if (rec->remote_fd >= 0)
++         close(rec->remote_fd);
+       free(rec);
++   }
+    list_inithead(&client->context_records);
+ }
+ 
+@@ -58,6 +65,10 @@
+ {
+    struct render_server *srv = client->server;
+ 
++   /* before the worker is waited for: it reads until the far end is closed */
++   if (rec->remote_fd >= 0)
++      close(rec->remote_fd);
++
+    render_worker_destroy(srv->worker_jail, rec->worker);
+ 
+    list_del(&rec->head);
+@@ -112,6 +123,7 @@
+       *out_remote_fd = -1;
+       return false;
+    }
++   rec->remote_fd = -1;
+ 
+    int socket_fds[2];
+    if (!render_socket_pair(socket_fds)) {
+@@ -206,7 +218,26 @@
+ 
+    ok = render_socket_send_reply_with_fds(&client->socket, &reply, sizeof(reply),
+                                           &remote_fd, 1);
++
++#ifdef __APPLE__
++   /* Keep a reference to the socket the client was sent until the context
++    * is destroyed. On macOS and iOS, a unix socket whose only reference is a
++    * message in flight can be flushed by the kernel's unix-domain garbage
++    * collection, which runs whenever unix sockets close, while the client is
++    * receiving it: the client then reads end-of-file from the new context,
++    * and the context's replies fail with EINVAL. Closing it here, right
++    * after sending it, made about 1 in 500 sockets passed that way break
++    * under churn; keeping it, none.
++    */
++   struct render_context_record *rec =
++      ok ? render_client_find_record(client, req->create_context.ctx_id) : NULL;
++   if (rec)
++      rec->remote_fd = remote_fd;
++   else
++      close(remote_fd);
++#else
+    close(remote_fd);
++#endif
+ 
+    return ok;
+ }

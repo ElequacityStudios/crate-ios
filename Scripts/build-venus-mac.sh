@@ -46,7 +46,8 @@ DEST="${DEST:-$HOME/Repos/crate-gpu-venus}"
 VIRGL_PATCHES=("$REPO"/Scripts/patches/virglrenderer-angle-integer-attribs.patch
                "$REPO"/Scripts/patches/virglrenderer-border-clamp.patch
                "$REPO"/Scripts/patches/virglrenderer-apple-socket-hup.patch
-               "$REPO"/Scripts/patches/virglrenderer-null-ctx0.patch)
+               "$REPO"/Scripts/patches/virglrenderer-null-ctx0.patch
+               "$REPO"/Scripts/patches/virglrenderer-apple-keep-passed-socket.patch)
 STAMP="libepoxy $EPOXY_VERSION, virglrenderer ${VIRGL_COMMIT:0:12}, MoltenVK ${MOLTENVK_COMMIT:0:12}, ${#VIRGL_PATCHES[@]} patches"
 
 if [ "$(cat "$DEST/version" 2>/dev/null)" = "$STAMP" ]; then
