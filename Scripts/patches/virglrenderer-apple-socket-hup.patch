@@ -1,0 +1,31 @@
+virglrenderer main on macOS and iOS: notice a render server context that died.
+
+When a Venus context fails in the render server (a command the host could not
+run, such as binding a pipeline MoltenVK failed to compile), the server ends
+that context and closes its socket. The proxy then retires the context's
+pending fences once it sees the socket closed, so the guest's waits end and
+its application fails instead of waiting forever. It checks with poll() and no
+events. Linux reports POLLHUP regardless, but macOS and iOS report it only for
+an fd polled for input, so the socket always looked connected and the guest
+hung in its fence wait. Asking for POLLIN fixes that and changes nothing on
+Linux: pending data alone still counts as connected. Scripts/build-virgl.sh and
+Scripts/build-venus-mac.sh apply it.
+
+--- a/src/proxy/proxy_socket.c
++++ b/src/proxy/proxy_socket.c
+@@ -72,8 +72,15 @@
+ bool
+ proxy_socket_is_connected(const struct proxy_socket *socket)
+ {
++   /* Linux reports POLLHUP whatever the events, but macOS and iOS only for
++    * an fd polled for input: with no events, a socket whose other end has
++    * closed looks connected forever, and a context that died in the server
++    * never has its fences retired.  POLLIN alone (pending data) still means
++    * connected below.
++    */
+    struct pollfd poll_fd = {
+       .fd = socket->fd,
++      .events = POLLIN,
+    };
+ 
+    while (true) {
