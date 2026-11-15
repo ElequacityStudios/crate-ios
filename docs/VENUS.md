@@ -64,7 +64,9 @@ hang costs frames instead of the guest's desktop.
 
 ### Before shipping
 1. **Release builds and devices.** A Release build with every patch, tried
-   on the Duo, the iPhone 16 and the iPad (not tried yet).
+   on the Duo, the iPhone 16 and the iPad. The iPad has a Venus build and has
+   run Ubuntu in Venus mode (8 GiB of RAM plus the 8 GiB window), but no
+   Vulkan app yet: that Ubuntu has no Vulkan driver.
 2. **Guest images, built locally first.**
    - Arch: add `vulkan-virtio`.
    - Ubuntu: add `mesa-vulkan-drivers`, and Mesa 26.2 once it leaves
