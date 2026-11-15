@@ -1,0 +1,31 @@
+virglrenderer main on an iPhone: open MoltenVK where an iOS app embeds it,
+as MoltenVK.framework in the app's Frameworks, before the bare library names
+a Mac uses. Scripts/build-virgl.sh applies it.
+
+--- a/src/venus/vkr_library.c
++++ b/src/venus/vkr_library.c
+@@ -7,6 +7,10 @@
+ 
+ #include <dlfcn.h>
+ 
++#ifdef __APPLE__
++#include <TargetConditionals.h>
++#endif
++
+ #include "vkr_library.h"
+ 
+ void
+@@ -43,6 +47,13 @@
+       return true;
+ 
+ #ifdef __APPLE__
++#if TARGET_OS_IPHONE
++   /* crate: an iOS app embeds MoltenVK as MoltenVK.framework, which dlopen
++    * can't find by a bare library name. @rpath is this library's: the app's
++    * Frameworks. */
++   lib->handle = dlopen("@rpath/MoltenVK.framework/MoltenVK", RTLD_NOW | RTLD_LOCAL);
++   if (lib->handle == NULL)
++#endif
+    lib->handle = dlopen("libvulkan.dylib", RTLD_NOW | RTLD_LOCAL);
+    if (lib->handle == NULL)
+       lib->handle = dlopen("libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);

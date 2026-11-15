@@ -3,9 +3,9 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-# Build MoltenVK (Apache-2.0), Khronos's Vulkan on Metal, from its release's
-# source, as Frameworks/GPU/MoltenVK.framework: what ANGLE renders the VM's 3D
-# on. See Scripts/build-angle.sh for why ANGLE runs on Vulkan rather than on
+# Build MoltenVK (Apache-2.0), Khronos's Vulkan on Metal, from a pinned main
+# commit's source, as Frameworks/GPU/MoltenVK.framework: what ANGLE renders the
+# VM's OpenGL on, and what Venus runs the VM's Vulkan on. See Scripts/build-angle.sh for why ANGLE runs on Vulkan rather than on
 # Metal directly.
 #
 #     ./Scripts/build-moltenvk.sh
@@ -16,11 +16,13 @@
 # revisions this release names; a clean build is about 15 minutes.
 set -euo pipefail
 
-VERSION=1.4.2
-COMMIT=db66022459ffb663aa2b50f6b018bc2e124f5edf   # tag v1.4.2
+# main, 2026-10-13: after pull request 2834 (host pointer imports), which
+# virglrenderer's Venus memory sharing needs. Not in 1.4.2.
+COMMIT=5189f8de86ec365860f63bf1da736815cfaea5cd
+VERSION="main ${COMMIT:0:12}"
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-SRC="$REPO/.deps/src/MoltenVK-$VERSION"
+SRC="$REPO/.deps/src/MoltenVK-ios-${COMMIT:0:12}"
 DEST="$REPO/Frameworks/GPU"
 STAMP="MoltenVK $VERSION"
 
@@ -31,9 +33,10 @@ fi
 
 if [ ! -d "$SRC/.git" ]; then
     mkdir -p "$(dirname "$SRC")"
-    git clone --quiet --depth 1 --branch "v$VERSION" https://github.com/KhronosGroup/MoltenVK.git "$SRC"
+    git clone --quiet https://github.com/KhronosGroup/MoltenVK.git "$SRC"
+    git -C "$SRC" checkout --quiet --detach "$COMMIT"
 fi
-[ "$(git -C "$SRC" rev-parse HEAD)" = "$COMMIT" ] || { echo "MoltenVK v$VERSION isn't $COMMIT" >&2; exit 1; }
+[ "$(git -C "$SRC" rev-parse HEAD)" = "$COMMIT" ] || { echo "MoltenVK in $SRC isn't $COMMIT" >&2; exit 1; }
 
 cd "$SRC"
 echo "==> MoltenVK's dependencies"

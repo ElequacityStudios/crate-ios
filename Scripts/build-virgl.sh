@@ -3,18 +3,22 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-# Build virglrenderer (MIT) and the libepoxy it needs (MIT) from their releases'
-# sources, as Frameworks/GPU/virglrenderer.1.framework and epoxy.framework: what
-# turns the guest's virtio-gpu 3D commands into OpenGL ES calls on ANGLE.
-# crate opens virglrenderer.1.framework when a machine has a 3D display.
+# Build virglrenderer (MIT), from a pinned upstream main commit, and the
+# libepoxy it needs (MIT), from its release, as
+# Frameworks/GPU/virglrenderer.1.framework and epoxy.framework: what turns the
+# guest's virtio-gpu 3D commands into OpenGL ES calls on ANGLE (virgl), and
+# its Vulkan commands into Vulkan calls on MoltenVK (Venus). crate opens
+# virglrenderer.1.framework when a machine has a 3D display. Venus's render
+# server runs as threads in the app, since an iOS app can't start processes.
 #
 #     ./Scripts/build-virgl.sh
 #
 # Needs Scripts/build-angle.sh first, for ANGLE's EGL headers. Upstream
 # virglrenderer already builds for Apple systems; libepoxy needs
 # patches/libepoxy-ios-angle.patch to find ANGLE in an app, and virglrenderer's
-# patches (patches/virglrenderer-*.patch) fit it to ANGLE on MoltenVK. iPhones
-# only, like ANGLE. Needs meson, ninja and pkg-config (Homebrew), and Python's
+# patches fit it to ANGLE on MoltenVK and find MoltenVK in an app. iPhones
+# only, like ANGLE. Upstream only: main commits that are merged, never open
+# merge requests. Needs meson, ninja and pkg-config (Homebrew), and Python's
 # PyYAML, which virglrenderer's build uses.
 #
 # VIRGL_DIAGNOSTIC=1 builds virglrenderer with its debug output, which the
@@ -24,8 +28,9 @@ set -euo pipefail
 
 EPOXY_VERSION=1.5.10
 EPOXY_SHA256=a7ced37f4102b745ac86d6a70a9da399cc139ff168ba6b8002b4d8d43c900c15
-VIRGL_VERSION=1.3.0
-VIRGL_SHA256=065bc56e89e6f631f96101cd62eba0748e48eb888b434edc86e89d05395e76f3
+# main, 2026-11-11: Venus on Apple hosts, its Metal-free memory sharing
+# (!1685) and the thread render-server mode (!1626) are in. Not in 1.3.0.
+VIRGL_COMMIT=01637fc76f59a6a4ccb622de0a1d7530c7073917
 MIN_IOS=18.0
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -34,9 +39,13 @@ SRC="$DEPS/src"
 WORK="$DEPS/virgl-build"
 HEADERS="$DEPS/angle-include"
 DEST="$REPO/Frameworks/GPU"
-PATCHES=("$REPO"/Scripts/patches/virglrenderer-*.patch)
+# The cursor patch isn't needed on main: upstream fixed the same bug
+# (4e19e999, "fix cases of wrong cursor orientation").
+PATCHES=("$REPO"/Scripts/patches/virglrenderer-angle-integer-attribs.patch
+         "$REPO"/Scripts/patches/virglrenderer-border-clamp.patch
+         "$REPO"/Scripts/patches/virglrenderer-ios-moltenvk.patch)
 DIAGNOSTIC="${VIRGL_DIAGNOSTIC:-}"
-STAMP="libepoxy $EPOXY_VERSION, virglrenderer $VIRGL_VERSION, ${#PATCHES[@]} patches${DIAGNOSTIC:+, diagnostic}"
+STAMP="libepoxy $EPOXY_VERSION, virglrenderer ${VIRGL_COMMIT:0:12} with Venus, ${#PATCHES[@]} patches${DIAGNOSTIC:+, diagnostic}"
 
 if [ "$(cat "$DEST/virglrenderer.version" 2>/dev/null)" = "$STAMP" ] \
     && [ -d "$DEST/virglrenderer.1.framework" ] && [ -d "$DEST/epoxy.framework" ]; then
@@ -53,15 +62,17 @@ fetch() {  # url file sha256
 mkdir -p "$SRC"
 fetch "https://github.com/anholt/libepoxy/archive/refs/tags/$EPOXY_VERSION.tar.gz" \
       "libepoxy-$EPOXY_VERSION.tar.gz" "$EPOXY_SHA256"
-fetch "https://gitlab.freedesktop.org/virgl/virglrenderer/-/archive/$VIRGL_VERSION/virglrenderer-$VIRGL_VERSION.tar.gz" \
-      "virglrenderer-$VIRGL_VERSION.tar.gz" "$VIRGL_SHA256"
+VIRGL_SRC="$SRC/virglrenderer-main"
+[ -d "$VIRGL_SRC/.git" ] || git clone --quiet https://gitlab.freedesktop.org/virgl/virglrenderer.git "$VIRGL_SRC"
+git -C "$VIRGL_SRC" cat-file -e "$VIRGL_COMMIT^{commit}" 2>/dev/null || git -C "$VIRGL_SRC" fetch --quiet origin
 rm -rf "$WORK"
 mkdir -p "$WORK"
 tar -xf "$SRC/libepoxy-$EPOXY_VERSION.tar.gz" -C "$WORK"
-tar -xf "$SRC/virglrenderer-$VIRGL_VERSION.tar.gz" -C "$WORK"
+mkdir -p "$WORK/virglrenderer"
+git -C "$VIRGL_SRC" archive "$VIRGL_COMMIT" | tar -x -C "$WORK/virglrenderer"
 patch --quiet -p1 -d "$WORK/libepoxy-$EPOXY_VERSION" < "$REPO/Scripts/patches/libepoxy-ios-angle.patch"
 for p in "${PATCHES[@]}"; do
-    patch --quiet -p1 -d "$WORK/virglrenderer-$VIRGL_VERSION" < "$p"
+    patch --quiet -p1 -d "$WORK/virglrenderer" < "$p"
 done
 
 sysroot="$(xcrun --sdk iphoneos --show-sdk-path)"
@@ -114,14 +125,16 @@ quietly meson setup "$WORK/epoxy" "$WORK/libepoxy-$EPOXY_VERSION" --cross-file "
 quietly meson compile -C "$WORK/epoxy"
 quietly meson install -C "$WORK/epoxy"
 
-echo "==> virglrenderer $VIRGL_VERSION"
+echo "==> virglrenderer ${VIRGL_COMMIT:0:12}, with Venus"
 # check-gl-errors off: with it on, one GL call ANGLE refuses (Chrome's first
 # CREATE_OBJECT gets GL_INVALID_ENUM) marks the guest's whole context broken
 # and every later submit fails. Off, the error is logged and only that call is
 # lost.
-quietly meson setup "$WORK/virgl" "$WORK/virglrenderer-$VIRGL_VERSION" --cross-file "$WORK/cross.ini" \
+# Venus's protocol headers come from a meson subproject, fetched by its wrap.
+quietly meson setup "$WORK/virgl" "$WORK/virglrenderer" --cross-file "$WORK/cross.ini" \
     --prefix "$prefix" --buildtype release --default-library shared \
-    -Dplatforms=egl -Dvenus=false -Dvideo=false -Dtests=false -Dfuzzer=false \
+    -Dplatforms=egl -Dvenus=true -Drender-server-mode=thread -Drender-server-worker=thread \
+    -Dvideo=false -Dtests=false -Dfuzzer=false \
     -Dminigbm_allocation=false -Dtracing=none -Dcheck-gl-errors=false \
     ${DIAGNOSTIC:+-Db_ndebug=false}
 quietly meson compile -C "$WORK/virgl"
