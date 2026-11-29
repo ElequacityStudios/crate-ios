@@ -47,7 +47,8 @@ VIRGL_PATCHES=("$REPO"/Scripts/patches/virglrenderer-angle-integer-attribs.patch
                "$REPO"/Scripts/patches/virglrenderer-border-clamp.patch
                "$REPO"/Scripts/patches/virglrenderer-apple-socket-hup.patch
                "$REPO"/Scripts/patches/virglrenderer-null-ctx0.patch
-               "$REPO"/Scripts/patches/virglrenderer-apple-keep-passed-socket.patch)
+               "$REPO"/Scripts/patches/virglrenderer-apple-keep-passed-socket.patch
+               "$REPO"/Scripts/patches/virglrenderer-vulkan-driver-path.patch)
 # The patches' own hash too, so changing one rebuilds.
 PATCH_HASH="$(cat "${VIRGL_PATCHES[@]}" "$REPO"/Scripts/patches/libepoxy-*-angle.patch | shasum | cut -c1-8)"
 STAMP="libepoxy $EPOXY_VERSION, virglrenderer ${VIRGL_COMMIT:0:12}, MoltenVK ${MOLTENVK_COMMIT:0:12}, ${#VIRGL_PATCHES[@]} patches ($PATCH_HASH)"
