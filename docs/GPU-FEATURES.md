@@ -158,6 +158,51 @@ into MoltenVK's draw path.
   limit, next to the 8 GiB Venus window.
 - **Gate:** levels 0-3 and Blender on the Duo, the iPad and the iPhone 16.
 
+**Phase 1 so far (2026-11-29): the iPad Pro (M4, iOS 27.1).** The Duo and
+the iPhone 16 are still to do.
+- **What's done:**
+  - KosmicKrisp builds for iOS (`Scripts/build-kk.sh`): no LLVM, since
+    Mesa's build-time compilers come from the Mac build.
+  - It needed three small patches:
+    - the device comes from `MTLCreateSystemDefaultDevice`;
+    - `vm_*` replaces `mach_vm_*`;
+    - Metal is linked.
+  - The app sets `VKR_VULKAN_DRIVER` to it when the GPU has Metal 4
+    (`--venus-driver=moltenvk` keeps MoltenVK). crate.log says "gpu: Venus
+    on KosmicKrisp".
+  - virglrenderer moved to upstream main 8d49ed66, with our patches
+    reworked. That changed nothing on either driver in the Mac A/B.
+- **What the guest gets:** through Venus, the iPad's Ubuntu (Mesa 26.2.4)
+  has geometryShader, logicOp, tessellation, VK_EXT_provoking_vertex,
+  shaderCullDistance and conditional rendering. SuperTuxKart plays well.
+- **Blender** draws on the GPU but was slow: 10-15 fps in the viewport, on
+  the iPad and the Mac alike.
+  - **The cause is KosmicKrisp.** Blender takes flat inputs from the last
+    vertex (VK_EXT_provoking_vertex) and draws its UI with triangle fans.
+    Metal takes the first vertex and has no fans.
+  - KosmicKrisp reorders such draws on compute. That ends the render pass
+    and starts a new one each time, about 900 Metal passes a frame.
+  - X11, vsync and the compositor's copy were each measured and ruled out.
+  - `kosmickrisp-direct-draw-index-list.patch` handles the 51% of those
+    draws that are direct and have no index buffer, plus every fan. Their
+    order is known when they're recorded, so they draw through a small
+    CPU-written index list with the provoking vertex first. There's no
+    compute and no split.
+  - Results on the iPad:
+    - Solid: 96-100 to 67 ms a frame.
+    - Material Preview: 64 to 46 ms.
+    - The Mac improves the same way.
+  - CTS: about 28,400 cases on the Mac give results identical to stock.
+    The flat-shading cases pass on the Mac and the iPad.
+- **Still slow:** indexed draws, the other 49%, still reorder on compute.
+  - Skipping the reorder altogether (wrong colours, timing only) gives
+    42 ms Solid and 26 ms Material on the Mac. That's the upper bound.
+  - Next: the vertex shader reads its own index in rotated order, and
+    the draw goes to Metal without an index buffer.
+- **Ruled out:** Metal 4's per-vertex fragment input (`vertex_value<T>`)
+  returns junk on M3 (macOS 26.5) and M4 (iOS 27.1), so flat inputs can't
+  pick their vertex in the fragment shader.
+
 ### 2. Transform feedback (none, or a few weeks)
 - KosmicKrisp main fills in the limits but doesn't turn the extension on.
   Watch Mesa main.

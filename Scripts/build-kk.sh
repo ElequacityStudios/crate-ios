@@ -33,7 +33,8 @@ VENV="$DEPS/venv-mesa"
 DEST="$REPO/Frameworks/GPU"
 PATCHES=("$REPO"/Scripts/patches/kosmickrisp-ios-device.patch
          "$REPO"/Scripts/patches/kosmickrisp-ios-vm.patch
-         "$REPO"/Scripts/patches/kosmickrisp-link-metal.patch)
+         "$REPO"/Scripts/patches/kosmickrisp-link-metal.patch
+         "$REPO"/Scripts/patches/kosmickrisp-direct-draw-index-list.patch)
 PATCH_HASH="$(cat "${PATCHES[@]}" | shasum | cut -c1-8)"
 STAMP="KosmicKrisp from Mesa ${MESA_COMMIT:0:12}, ${#PATCHES[@]} patches ($PATCH_HASH)"
 
