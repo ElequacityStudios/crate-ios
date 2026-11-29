@@ -37,7 +37,7 @@ PATCHES=("$REPO"/Scripts/patches/kosmickrisp-ios-device.patch
          "$REPO"/Scripts/patches/kosmickrisp-vertex-order.patch
          "$REPO"/Scripts/patches/kosmickrisp-metal-objects.patch)
 PATCH_HASH="$(cat "${PATCHES[@]}" | shasum | cut -c1-8)"
-STAMP="KosmicKrisp from Mesa ${MESA_COMMIT:0:12}, ${#PATCHES[@]} patches ($PATCH_HASH)"
+STAMP="KosmicKrisp from Mesa ${MESA_COMMIT:0:12}, ${#PATCHES[@]} patches ($PATCH_HASH), Metal platform"
 
 if [ "$(cat "$DEST/KosmicKrisp.version" 2>/dev/null)" = "$STAMP" ] && [ -d "$DEST/KosmicKrisp.framework" ]; then
     echo "$STAMP already in Frameworks/GPU/"
@@ -105,9 +105,13 @@ mkdir -p "$WORK/empty-pkgconfig"
 export PKG_CONFIG_LIBDIR="$WORK/empty-pkgconfig"
 export PKG_CONFIG_PATH=""
 
+# Mesa's "macos" platform is its Metal one: VK_USE_PLATFORM_METAL_EXT, which
+# KosmicKrisp's VK_EXT_metal_objects and VK_EXT_external_memory_metal entry
+# points need (frame sharing, kosmickrisp-metal-objects.patch, which also
+# lets its Metal WSI build for iOS).
 echo "==> KosmicKrisp for iOS, Mesa ${MESA_COMMIT:0:12}"
 quietly meson setup "$WORK/build" "$WORK/mesa" --cross-file "$WORK/cross.ini" \
-    --buildtype release -Dplatforms= -Dvulkan-drivers=kosmickrisp -Dgallium-drivers= \
+    --buildtype release -Dplatforms=macos -Dvulkan-drivers=kosmickrisp -Dgallium-drivers= \
     -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Degl=disabled -Dglx=disabled \
     -Dgbm=disabled -Dllvm=disabled -Dzstd=disabled -Dexpat=disabled -Dxmlconfig=disabled \
     -Dmesa-clc=system -Dprecomp-compiler=system -Dspirv-tools=disabled \

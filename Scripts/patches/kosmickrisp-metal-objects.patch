@@ -5,6 +5,10 @@ vkExportMetalObjectsEXT gives the MTLDevice, an image plane's MTLTexture,
 and the MTLBuffer that spans a memory's heap from offset 0. Other requests
 are left nil.
 
+The entry point needs VK_USE_PLATFORM_METAL_EXT, Mesa's "macos" platform,
+which the iOS build turns on too. Its Metal WSI then builds for iOS but for
+CAMetalLayer.displaySyncEnabled, which is macOS only: set it there alone.
+
 diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
 index dd4ad75..069961e 100644
 --- a/src/kosmickrisp/vulkan/kk_image.c
@@ -83,3 +87,27 @@ index a6e4a1c..d116a96 100644
        .EXT_external_memory_host = true,
        .EXT_hdr_metadata = true,
        .EXT_image_2d_view_of_3d = true,
+diff --git a/src/vulkan/wsi/wsi_common_metal_layer.m b/src/vulkan/wsi/wsi_common_metal_layer.m
+index 6308d70..947e713 100644
+--- a/src/vulkan/wsi/wsi_common_metal_layer.m
++++ b/src/vulkan/wsi/wsi_common_metal_layer.m
+@@ -139,7 +139,9 @@
+ wsi_metal_layer_set_immediate(const CAMetalLayer *metal_layer,
+                               bool enable_immediate)
+ {
++#if TARGET_OS_OSX /* macOS only; an iOS layer always syncs to the display */
+    metal_layer.displaySyncEnabled = !enable_immediate;
++#endif
+ }
+ 
+ VkResult
+@@ -170,7 +172,9 @@
+       metal_layer.maximumDrawableCount = image_count;
+       metal_layer.drawableSize = (CGSize){.width = width, .height = height};
+       metal_layer.opaque = enable_opaque;
++#if TARGET_OS_OSX
+       metal_layer.displaySyncEnabled = !enable_immediate;
++#endif
+       metal_layer.pixelFormat = metal_format;
+ 
+       metal_layer.colorspace = cg_color_space;

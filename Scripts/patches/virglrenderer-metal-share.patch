@@ -18,7 +18,9 @@ VkImage on ANGLE's own device (EGL_ANGLE_device_vulkan,
 VkImportMetalTextureInfoEXT), EGL_ANGLE_vulkan_image makes that an
 EGLImage, and glAcquireTexturesANGLE hands it to GL.
 
-MoltenVK keeps the copy: it has both extensions but hasn't been tried.
+MoltenVK keeps the copy: it has both extensions but hasn't been tried. So
+does a driver built without VK_USE_PLATFORM_METAL_EXT, where Mesa leaves
+vkExportMetalObjectsEXT out though the extension is listed.
 VKR_NO_METAL_SHARE=1 turns sharing off. Nothing on the host imports such
 memory back into Venus, so the guest's dma-buf is offered as export only.
 
@@ -429,10 +431,10 @@ index df4bf74..1bb5f31 100644
  static void
 diff --git a/src/venus/vkr_metal.c b/src/venus/vkr_metal.c
 new file mode 100644
-index 0000000..acc7780
+index 0000000..fb427a3
 --- /dev/null
 +++ b/src/venus/vkr_metal.c
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,188 @@
 +/*
 + * Copyright 2026 crate's authors
 + * SPDX-License-Identifier: MIT
@@ -474,7 +476,8 @@ index 0000000..acc7780
 +   return false;
 +#endif
 +   if (!physical_dev->EXT_external_memory_metal || !physical_dev->EXT_metal_objects ||
-+       physical_dev->EXT_external_memory_dma_buf || getenv("VKR_NO_METAL_SHARE"))
++       !physical_dev->has_export_metal_objects || physical_dev->EXT_external_memory_dma_buf ||
++       getenv("VKR_NO_METAL_SHARE"))
 +      return false;
 +
 +   /* KosmicKrisp only, the driver it was made and tested with. MoltenVK has
@@ -688,7 +691,7 @@ index 0000000..aa650b7
 +
 +#endif /* VKR_METAL_H */
 diff --git a/src/venus/vkr_physical_device.c b/src/venus/vkr_physical_device.c
-index fd3d036..e8fedcb 100644
+index fd3d036..a082719 100644
 --- a/src/venus/vkr_physical_device.c
 +++ b/src/venus/vkr_physical_device.c
 @@ -5,6 +5,8 @@
@@ -738,7 +741,17 @@ index fd3d036..e8fedcb 100644
     physical_dev->extensions = realloc(exts, sizeof(*exts) * advertised_count);
     physical_dev->extension_count = advertised_count;
  }
-@@ -847,9 +873,30 @@ vkr_dispatch_vkGetPhysicalDeviceImageFormatProperties2(
+@@ -536,6 +562,9 @@ vkr_dispatch_vkEnumeratePhysicalDevices(struct vn_dispatch_context *dispatch,
+       physical_dev->base.handle.physical_device = instance->physical_device_handles[i];
+ 
+       vkr_physical_device_init_proc_table(physical_dev, instance);
++      physical_dev->has_export_metal_objects =
++         instance->get_proc_addr(instance->base.handle.instance,
++                                 "vkExportMetalObjectsEXT") != NULL;
+       vkr_physical_device_init_properties(physical_dev);
+       physical_dev->api_version =
+          MIN2(physical_dev->properties.apiVersion, instance->api_version);
+@@ -847,9 +876,30 @@ vkr_dispatch_vkGetPhysicalDeviceImageFormatProperties2(
        vkr_physical_device_from_handle(args->physicalDevice);
     struct vn_physical_device_proc_table *vk = &physical_dev->proc_table;
  
@@ -769,7 +782,7 @@ index fd3d036..e8fedcb 100644
  }
  
  static void
-@@ -875,9 +922,21 @@ vkr_dispatch_vkGetPhysicalDeviceExternalBufferProperties(
+@@ -875,9 +925,21 @@ vkr_dispatch_vkGetPhysicalDeviceExternalBufferProperties(
        vkr_physical_device_from_handle(args->physicalDevice);
     struct vn_physical_device_proc_table *vk = &physical_dev->proc_table;
  
@@ -792,16 +805,19 @@ index fd3d036..e8fedcb 100644
  
  static void
 diff --git a/src/venus/vkr_physical_device.h b/src/venus/vkr_physical_device.h
-index 092d5a8..dd388c0 100644
+index 092d5a8..965c672 100644
 --- a/src/venus/vkr_physical_device.h
 +++ b/src/venus/vkr_physical_device.h
-@@ -30,6 +30,11 @@ struct vkr_physical_device {
+@@ -30,6 +30,14 @@ struct vkr_physical_device {
  
     bool EXT_external_memory_host;
  
 +   /* crate: see vkr_metal.h */
 +   bool EXT_external_memory_metal;
 +   bool EXT_metal_objects;
++   /* the driver has vkExportMetalObjectsEXT: Mesa leaves it out of a build
++    * without VK_USE_PLATFORM_METAL_EXT, extension or not */
++   bool has_export_metal_objects;
 +   bool use_metal_share;
 +
     VkPhysicalDeviceMemoryProperties memory_properties;
