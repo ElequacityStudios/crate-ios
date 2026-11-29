@@ -90,6 +90,56 @@ into MoltenVK's draw path.
   - Zink in the guest: which GL version it reports.
 - **Gate:** Blender draws on the GPU, with no regressions against MoltenVK.
 
+**Phase 0 result (2026-11-28, Mac M3, hvf): the gate passed.** On branch
+`venus-kosmickrisp`; KosmicKrisp from Mesa main afec8ff3.
+- **What the guest sees.** Through Venus the guest's Vulkan has geometry
+  shaders, logic ops, provoking vertex, cull distance and null descriptors.
+  ANGLE stays on MoltenVK in the same process.
+- **Blender 5.0.1 draws on the GPU** (Ubuntu GNOME):
+  - its window and viewport, in rendered mode;
+  - an EEVEE render of the default scene in 6.6 s, against 3 min 5 s on
+    the CPU before.
+- **CTS subset (25,559 cases) through Venus:**
+  - KosmicKrisp: 10,892 pass, 1 fail, 0 crashes.
+  - MoltenVK: 10,245 pass, 15 fail, 98 crashes and 82 timeouts.
+  - The fail is `info.device_memory_properties`. Upstream vkr's
+    memory-type spoof drops DEVICE_LOCAL from a type in a DEVICE_LOCAL
+    heap. It isn't KosmicKrisp's: it passes natively.
+- **New groups, 1,319 cases:** 938 pass, 0 fail.
+  - geometry: 182 pass;
+  - clipping.user_defined: 256 pass;
+  - logic_op: 464 pass;
+  - provoking_vertex: 36 pass.
+- **Natively, with no Venus:** KosmicKrisp passes all 168 cases MoltenVK
+  fails.
+- **What KosmicKrisp lacks against MoltenVK** (510 cases, all
+  NotSupported, none failing):
+  - a second queue (multi_queue);
+  - some formats for copies and clears;
+  - wireframe (`fillModeNonSolid`).
+- **Apps, same guest, nothing else running:**
+
+  | App | MoltenVK | KosmicKrisp |
+  | --- | --- | --- |
+  | vkmark in X11 | 818 | 985 |
+  | SuperTuxKart race | 107.8 fps | 111.7 fps |
+- **Zink on Venus:** GL 2.1 / ES 2.0 until transform feedback (phase 2).
+  The desktop stays on virgl (ES 3.1).
+- **A host crash, found and fixed:**
+  - On the Mac, every guest-mappable allocation is shm imported as host
+    memory. KosmicKrisp can't put an optimally tiled image there (no Metal
+    heap).
+  - Venus binds asynchronously, so the failed bind went unseen, and the next
+    vkCmdCopyImage crashed crate-run. `memory.pipeline_barrier.graphics.*`
+    triggered it.
+  - `virglrenderer-image-host-import.patch` keeps such images off the
+    host-visible types and stops the guest context if a bind still fails.
+- **Harness:**
+  - `Scripts/build-kk-mac.sh` builds it into `~/Repos/crate-gpu-kk`.
+  - Venus uses it with `VKR_VULKAN_DRIVER` (virglrenderer-vulkan-driver-path).
+  - KosmicKrisp links Homebrew's shared SPIRV-Tools there. iOS needs it
+    static.
+
 ### 1. KosmicKrisp on iOS (a few weeks)
 - **Build:**
   - A meson cross build of Mesa for iOS.
