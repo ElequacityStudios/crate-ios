@@ -1,0 +1,37 @@
+Mesa main's KosmicKrisp on iOS: find the GPU with MTLCreateSystemDefaultDevice,
+since iOS has no MTLCopyAllDevices. An iPhone or iPad has one GPU; it must
+still support Metal 4, as on a Mac.
+
+--- a/src/kosmickrisp/bridge/mtl_device.m	2026-11-28 18:02:43
++++ b/src/kosmickrisp/bridge/mtl_device.m	2026-11-28 18:02:43
+@@ -13,6 +13,7 @@
+ #include <Metal/MTL4Counters.h>
+ #include <Metal/MTLCaptureManager.h>
+ #include <Metal/MTLDevice.h>
++#include <TargetConditionals.h>
+ 
+ /* Device creation */
+ mtl_device *
+@@ -21,6 +22,14 @@
+    mtl_device *device = nil;
+ 
+    @autoreleasepool {
++#if TARGET_OS_IPHONE
++      /* crate: an iPhone or iPad has one GPU, and no MTLCopyAllDevices. */
++      id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
++      if (dev && [dev supportsFamily:MTLGPUFamilyMetal4])
++         device = (mtl_device *)dev;
++      else
++         [dev release];
++#else
+       NSArray<id<MTLDevice>> *devs = [MTLCopyAllDevices() autorelease];
+       uint32_t device_count = [devs count];
+       
+@@ -30,6 +39,7 @@
+             break;
+          }
+       }
++#endif
+    }
+ 
+    return device;

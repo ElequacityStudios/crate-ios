@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import Metal
 import SwiftUI
 
 @main
@@ -23,6 +24,7 @@ struct CrateApp: App {
         // loses those frames. Set before anything loads MoltenVK.
         setenv("MVK_CONFIG_RESUME_LOST_DEVICE", "1", 0)
         AppLog.begin()
+        Self.chooseVenusDriver()
         MemoryLog.watchWarnings()
         let memory = MemoryReport()
         AppLog.write("memory: physical \(memory.physical), limit \(memory.limit.map(String.init) ?? "n/a"), "
@@ -38,6 +40,27 @@ struct CrateApp: App {
         let jit = JITSession()
         jit.start()
         _jit = State(initialValue: jit)
+    }
+
+    /// Venus's Vulkan runs on KosmicKrisp, Mesa's driver on Metal 4, when the
+    /// app has it and the GPU can run it: it gives guests geometry shaders,
+    /// logic ops and provoking vertex, which MoltenVK lacks. ANGLE, the
+    /// guest's OpenGL, stays on MoltenVK. The launch argument
+    /// `--venus-driver=moltenvk` keeps Venus on MoltenVK too, to compare.
+    /// Set before anything opens virglrenderer; a debug build's env.txt can
+    /// still say otherwise (an empty VKR_VULKAN_DRIVER means MoltenVK).
+    private static func chooseVenusDriver() {
+        guard !ProcessInfo.processInfo.arguments.contains("--venus-driver=moltenvk"),
+              let frameworks = Bundle.main.privateFrameworksPath else { return }
+        let path = frameworks + "/KosmicKrisp.framework/KosmicKrisp"
+        guard FileManager.default.fileExists(atPath: path) else { return }
+        guard #available(iOS 26, *),
+              MTLCreateSystemDefaultDevice()?.supportsFamily(.metal4) == true else {
+            AppLog.write("gpu: Venus on MoltenVK, since this GPU has no Metal 4")
+            return
+        }
+        setenv("VKR_VULKAN_DRIVER", path, 0)
+        AppLog.write("gpu: Venus on KosmicKrisp")
     }
 
     var body: some Scene {

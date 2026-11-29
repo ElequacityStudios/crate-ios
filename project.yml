@@ -95,7 +95,8 @@ targets:
         embed: true
       - package: SwiftTerm
     # The VM's 3D: virglrenderer, libepoxy, ANGLE and MoltenVK, built by
-    # Scripts/build-moltenvk.sh, build-angle.sh and build-virgl.sh. They're for
+    # Scripts/build-moltenvk.sh, build-angle.sh and build-virgl.sh, and
+    # KosmicKrisp for Venus, by Scripts/build-kk.sh. They're for
     # iPhones only and crate opens them itself, so they're copied in, not linked;
     # without them the VM still runs, in 2D.
     postBuildScripts:
@@ -113,6 +114,9 @@ targets:
           done
           DEST="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
           mkdir -p "$DEST"
+          # KosmicKrisp (Scripts/build-kk.sh) is optional: without it, Venus
+          # stays on MoltenVK.
+          [ -d "$SRC/KosmicKrisp.framework" ] && NAMES="$NAMES KosmicKrisp"
           for name in $NAMES; do
             rsync -a --delete "$SRC/$name.framework" "$DEST/"
             # Unsigned (the ipa workflow): Scripts/sign-ipa.sh signs them.

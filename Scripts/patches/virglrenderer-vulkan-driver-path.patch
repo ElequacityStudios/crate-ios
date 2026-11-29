@@ -5,37 +5,38 @@ a loader exports only the loader-to-driver interface, so Venus negotiates its
 version and takes vk_icdGetInstanceProcAddr when vkGetInstanceProcAddr isn't
 there. Unset, nothing changes.
 
---- a/src/venus/vkr_library.c	2026-11-28 16:21:05
-+++ b/src/venus/vkr_library.c	2026-11-28 16:21:06
-@@ -43,8 +43,19 @@
-       return true;
- 
- #ifdef __APPLE__
--   lib->handle = dlopen("libvulkan.dylib", RTLD_NOW | RTLD_LOCAL);
+--- a/src/venus/vkr_library.c	2026-11-28 18:00:08
++++ b/src/venus/vkr_library.c	2026-11-28 18:00:08
+@@ -53,6 +53,20 @@
+    if (lib->handle == NULL)
+       lib->handle = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+ #endif
 +   /* crate: VKR_VULKAN_DRIVER names the Vulkan driver Venus uses, by path,
-+    * such as Mesa's KosmicKrisp. Only Venus: ANGLE finds its own. */
++    * such as Mesa's KosmicKrisp, in place of the one found above. Only Venus:
++    * ANGLE finds its own.
++    */
 +   const char *driver = getenv("VKR_VULKAN_DRIVER");
 +   if (driver && *driver) {
++      if (lib->handle)
++         dlclose(lib->handle);
 +      lib->handle = dlopen(driver, RTLD_NOW | RTLD_LOCAL);
 +      if (lib->handle == NULL) {
 +         vkr_log("failed to open VKR_VULKAN_DRIVER %s: %s", driver, dlerror());
 +         return false;
 +      }
 +   }
-    if (lib->handle == NULL)
-+      lib->handle = dlopen("libvulkan.dylib", RTLD_NOW | RTLD_LOCAL);
-+   if (lib->handle == NULL)
-       lib->handle = dlopen("libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);
-    if (lib->handle == NULL)
-       lib->handle = dlopen("libMoltenVK.dylib", RTLD_NOW | RTLD_LOCAL);
-@@ -66,14 +77,23 @@
+    if (lib->handle == NULL) {
+       vkr_log("failed to open libvulkan: %s", dlerror());
+       return false;
+@@ -66,14 +80,24 @@
     /* ISO C forbids conversion of object pointer to function pointer type */
     lib->GetInstanceProcAddr =
        (PFN_vkGetInstanceProcAddr)dlsym(lib->handle, "vkGetInstanceProcAddr");
 +   if (lib->GetInstanceProcAddr == NULL) {
 +      /* crate: a driver used without a loader, as Mesa's are, exports only
 +       * the loader-to-driver interface. Agree on its version first, as a
-+       * loader would, then take the driver's own GetInstanceProcAddr. */
++       * loader would, then take the driver's own GetInstanceProcAddr.
++       */
 +      VkResult (VKAPI_PTR *negotiate)(uint32_t *) =
 +         (VkResult (VKAPI_PTR *)(uint32_t *))dlsym(
 +            lib->handle, "vk_icdNegotiateLoaderICDInterfaceVersion");

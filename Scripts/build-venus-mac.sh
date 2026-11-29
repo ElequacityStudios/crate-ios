@@ -27,9 +27,9 @@ set -euo pipefail
 
 EPOXY_VERSION=1.5.10
 EPOXY_SHA256=a7ced37f4102b745ac86d6a70a9da399cc139ff168ba6b8002b4d8d43c900c15
-# main, 2026-11-11: macOS Venus, Metal memory sharing (!1685) and the thread
-# render-server mode (!1626) are in.
-VIRGL_COMMIT=01637fc76f59a6a4ccb622de0a1d7530c7073917
+# main, 2026-11-23: macOS Venus, Metal memory sharing (!1685), the thread
+# render-server mode (!1626) and the shm-based memory export rework are in.
+VIRGL_COMMIT=8d49ed66381342722a3ef49b05cbf34b826cdf21
 # main, 2026-10-13: after pull request 2834 (host pointer imports), which
 # virglrenderer's Metal memory sharing needs. Not in 1.4.2.
 MOLTENVK_COMMIT=5189f8de86ec365860f63bf1da736815cfaea5cd

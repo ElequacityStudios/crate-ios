@@ -28,9 +28,10 @@ set -euo pipefail
 
 EPOXY_VERSION=1.5.10
 EPOXY_SHA256=a7ced37f4102b745ac86d6a70a9da399cc139ff168ba6b8002b4d8d43c900c15
-# main, 2026-11-11: Venus on Apple hosts, its Metal-free memory sharing
-# (!1685) and the thread render-server mode (!1626) are in. Not in 1.3.0.
-VIRGL_COMMIT=01637fc76f59a6a4ccb622de0a1d7530c7073917
+# main, 2026-11-23: Venus on Apple hosts, its Metal-free memory sharing
+# (!1685), the thread render-server mode (!1626) and the shm-based memory
+# export rework are in. Not in 1.3.0.
+VIRGL_COMMIT=8d49ed66381342722a3ef49b05cbf34b826cdf21
 MIN_IOS=18.0
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -47,7 +48,9 @@ PATCHES=("$REPO"/Scripts/patches/virglrenderer-angle-integer-attribs.patch
          "$REPO"/Scripts/patches/virglrenderer-ios-shared-memory.patch
          "$REPO"/Scripts/patches/virglrenderer-apple-socket-hup.patch
          "$REPO"/Scripts/patches/virglrenderer-null-ctx0.patch
-         "$REPO"/Scripts/patches/virglrenderer-apple-keep-passed-socket.patch)
+         "$REPO"/Scripts/patches/virglrenderer-apple-keep-passed-socket.patch
+         "$REPO"/Scripts/patches/virglrenderer-vulkan-driver-path.patch
+         "$REPO"/Scripts/patches/virglrenderer-image-host-import.patch)
 DIAGNOSTIC="${VIRGL_DIAGNOSTIC:-}"
 STAMP="libepoxy $EPOXY_VERSION, virglrenderer ${VIRGL_COMMIT:0:12} with Venus, ${#PATCHES[@]} patches${DIAGNOSTIC:+, diagnostic}"
 

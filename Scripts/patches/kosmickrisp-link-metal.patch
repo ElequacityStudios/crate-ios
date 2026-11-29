@@ -1,0 +1,18 @@
+Mesa main's KosmicKrisp: link Metal, rather than leaving its symbols to
+-undefined dynamic_lookup, which resolves them only if something else in the
+process loaded Metal first. On a Mac that was always so (MoltenVK and ANGLE);
+in an app it depends on what starts first.
+
+--- a/src/kosmickrisp/bridge/meson.build	2026-11-28 18:04:43
++++ b/src/kosmickrisp/bridge/meson.build	2026-11-28 18:04:43
+@@ -54,7 +54,9 @@
+ if host_machine.system() == 'darwin'
+   mtl_bridge_dependencies += dependency(
+     'appleframeworks',
+-    modules : ['Foundation']
++    # crate: Metal too, rather than leaving it to -undefined dynamic_lookup,
++    # which finds it only if something else in the process loaded it first.
++    modules : ['Foundation', 'Metal']
+   )
+ endif
+ 
