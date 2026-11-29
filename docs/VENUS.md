@@ -124,10 +124,14 @@ hang costs frames instead of the guest's desktop.
 10. **Zero-copy scanout** (engine), if a frame-cost number from the Duo calls
     for it.
 
+### Features Metal lacks
+11. **Geometry shaders, transform feedback, logic ops, provoking vertex.**
+    These are needed for Blender on the GPU and for desktop GL 3.2-4.6 apps
+    through Zink. The plan is GPU-FEATURES.md: move Venus from MoltenVK to
+    Mesa's KosmicKrisp, which has geometry shaders on Mesa main, and port it
+    to iOS.
+
 ### Not planned
-- **Blender on the GPU.** It needs geometry shaders, logic ops and
-  VK_EXT_provoking_vertex, all missing in MoltenVK. Its GL backend needs 4.3
-  core, and the guest's GL is 2.1 plus ES 3.1. It runs on llvmpipe.
 - **Upstream contributions.** The three Apple fixes (socket-hup, null-ctx0,
   keep-passed-socket) are new: none of the open MRs (!1617, !1618, !1586,
   !1696) has them. Parked by the owner.
