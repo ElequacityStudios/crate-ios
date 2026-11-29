@@ -1,0 +1,534 @@
+diff --git a/src/kosmickrisp/compiler/msl_nir_gather_common.c b/src/kosmickrisp/compiler/msl_nir_gather_common.c
+index 662d485..d8b4600 100644
+--- a/src/kosmickrisp/compiler/msl_nir_gather_common.c
++++ b/src/kosmickrisp/compiler/msl_nir_gather_common.c
+@@ -22,3 +22,22 @@ msl_gather_uses_per_draw_data(nir_shader *nir)
+    return nir_shader_intrinsics_pass(nir, uses_per_draw_data, nir_metadata_all,
+                                      NULL);
+ }
++
++static bool
++gather_buffer_binding(UNUSED nir_builder *b, nir_intrinsic_instr *intr,
++                      void *data)
++{
++   if (intr->intrinsic == nir_intrinsic_load_buffer_ptr_kk)
++      *(uint32_t *)data |= BITFIELD_BIT(nir_intrinsic_binding(intr));
++   return false;
++}
++
++/* The mask of buffer bindings the shader reads with load_buffer_ptr_kk */
++uint32_t
++msl_gather_buffer_bindings(nir_shader *nir)
++{
++   uint32_t bindings = 0u;
++   nir_shader_intrinsics_pass(nir, gather_buffer_binding, nir_metadata_all,
++                              &bindings);
++   return bindings;
++}
+diff --git a/src/kosmickrisp/compiler/msl_private.h b/src/kosmickrisp/compiler/msl_private.h
+index 9143440..6632f4f 100644
+--- a/src/kosmickrisp/compiler/msl_private.h
++++ b/src/kosmickrisp/compiler/msl_private.h
+@@ -25,6 +25,8 @@ struct nir_to_msl_ctx {
+    struct _mesa_string_buffer *text;
+    uint64_t disabled_workarounds;
+    bool uses_per_draw_data;
++   /* Bindings read through load_buffer_ptr_kk */
++   uint32_t buffer_bindings;
+    unsigned short indentlevel;
+    struct io_slot_info inputs_info[NUM_TOTAL_VARYING_SLOTS];
+    struct io_slot_info outputs_info[NUM_TOTAL_VARYING_SLOTS];
+diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
+index 84174eb..226a9ca 100644
+--- a/src/kosmickrisp/compiler/nir_to_msl.c
++++ b/src/kosmickrisp/compiler/nir_to_msl.c
+@@ -107,10 +107,14 @@ emit_inputs(struct nir_to_msl_ctx *ctx, nir_shader *shader)
+    P_IND(ctx, "constant SamplerTable &sampler_table [[buffer(1)]]");
+    if (ctx->uses_per_draw_data) {
+       P(ctx, ",\n");
+-      P_IND(ctx, "constant Buffer &per_draw [[buffer(2)]]\n");
+-   } else {
+-      P(ctx, "\n");
++      P_IND(ctx, "constant Buffer &per_draw [[buffer(2)]]");
++   }
++   /* Buffers after the per-draw data */
++   u_foreach_bit(binding, ctx->buffer_bindings & ~BITFIELD_MASK(3)) {
++      P(ctx, ",\n");
++      P_IND(ctx, "constant Buffer &buf%u [[buffer(%u)]]", binding, binding);
+    }
++   P(ctx, "\n");
+ }
+ 
+ static const char *
+@@ -2384,6 +2388,7 @@ msl_gather_info(struct nir_to_msl_ctx *ctx, struct nir_to_msl_options *options)
+    nir_function_impl *impl = nir_shader_get_entrypoint(ctx->shader);
+    ctx->types = msl_infer_types(ctx->shader);
+    ctx->uses_per_draw_data = msl_gather_uses_per_draw_data(ctx->shader);
++   ctx->buffer_bindings = msl_gather_buffer_bindings(ctx->shader);
+ 
+    /* TODO_KOSMICKRISP
+     * Reindex blocks and ssa. This allows us to optimize things we don't at the
+diff --git a/src/kosmickrisp/compiler/nir_to_msl.h b/src/kosmickrisp/compiler/nir_to_msl.h
+index d4f63b5..0a0d93a 100644
+--- a/src/kosmickrisp/compiler/nir_to_msl.h
++++ b/src/kosmickrisp/compiler/nir_to_msl.h
+@@ -97,6 +97,7 @@ bool msl_nir_lower_multisample_alpha(nir_shader *s, bool alpha_to_coverage,
+                                      bool alpha_to_one);
+ 
+ bool msl_gather_uses_per_draw_data(nir_shader *nir);
++uint32_t msl_gather_buffer_bindings(nir_shader *nir);
+ 
+ static const nir_shader_compiler_options kk_nir_options = {
+    .lower_fdph = true,
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index 6c313ca..673aac8 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -160,8 +160,9 @@ kk_create_cmd_buffer(struct vk_command_pool *vk_pool,
+ 
+    {
+       mtl_argument_table_descriptor *desc = mtl_new_argument_table_descriptor();
+-      /* Root at 0, samplers at 1 and per draw data at 2 */
+-      mtl_set_max_buffer_binding_count(desc, 3u);
++      /* Root at 0, samplers at 1, per draw data at 2 and the vertex order at
++       * 3 */
++      mtl_set_max_buffer_binding_count(desc, KK_VERTEX_ORDER_BINDING + 1u);
+       cmd->argument_table = mtl_new_argument_table(dev->mtl_handle, desc);
+       mtl_set_address(cmd->argument_table, dev->samplers.table.bo->gpu, 1u);
+       mtl_release(desc);
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+index 514ed85..4c9e0d8 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+@@ -95,6 +95,43 @@ struct kk_per_draw_data {
+    uint32_t provoking_last;
+ };
+ 
++/* Argument table slot of a hardware vertex shader's struct kk_vertex_order. */
++#define KK_VERTEX_ORDER_BINDING 3u
++
++/* Metal draws triangle fans not at all, and takes flat inputs from a
++ * primitive's first vertex where Vulkan's last-vertex mode takes them from its
++ * last. Such a draw goes to Metal as a list without an index buffer instead,
++ * and the vertex shader reads the index of each vertex of the list in Vulkan's
++ * order, rotated to put the provoking vertex first: a rotation keeps the
++ * winding. Nothing is unrolled on compute, which would end the render pass. */
++enum kk_vertex_order_prim {
++   /* The draw needs no reordering */
++   KK_VERTEX_ORDER_NONE = 0,
++   KK_VERTEX_ORDER_TRIANGLES = 1,
++   KK_VERTEX_ORDER_TRIANGLE_STRIP = 2,
++   KK_VERTEX_ORDER_TRIANGLE_FAN = 3,
++   KK_VERTEX_ORDER_LINES = 4,
++   KK_VERTEX_ORDER_LINE_STRIP = 5,
++};
++#define KK_VERTEX_ORDER_PRIM_MASK 0x7u
++/* The last vertex of a primitive provokes */
++#define KK_VERTEX_ORDER_LAST 0x8u
++/* Bytes per index, 0 without an index buffer */
++#define KK_VERTEX_ORDER_INDEX_SIZE_SHIFT 4u
++
++struct kk_vertex_order {
++   /* enum kk_vertex_order_prim, KK_VERTEX_ORDER_LAST and the index size */
++   uint32_t mode;
++   /* Indices readable at index_addr. Like the compute unroll, a read past
++    * them gets index 0. */
++   uint32_t index_count;
++   /* The draw's first index */
++   uint64_t index_addr;
++   /* vertexOffset, or firstVertex without an index buffer */
++   int32_t vertex_offset;
++   uint32_t pad;
++};
++
+ struct kk_attachment {
+    VkRenderingAttachmentFlagsKHR flags;
+    VkFormat vk_format;
+@@ -148,6 +185,14 @@ struct kk_graphics_state {
+    struct kk_descriptor_state descriptors;
+    struct kk_per_draw_data per_draw_data;
+ 
++   struct {
++      /* The kk_vertex_order in argument table slot KK_VERTEX_ORDER_BINDING,
++       * 0 before this command buffer's first draw */
++      uint64_t addr;
++      /* A zeroed kk_vertex_order for draws that need no reordering */
++      uint64_t none;
++   } vertex_order;
++
+    mtl_depth_stencil_state *depth_stencil_state;
+    mtl_render_pass_descriptor *render_pass_descriptor;
+    bool is_depth_stencil_dynamic;
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+index dc79dd4..99b043b 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -2043,11 +2043,127 @@ requires_unroll_flatshade(struct kk_cmd_buffer *cmd,
+ {
+    struct kk_shader *fs = cmd->state.shaders[MESA_SHADER_FRAGMENT];
+ 
++   /* A point's one vertex provokes in either mode. */
++   if (data->prim == MESA_PRIM_POINTS)
++      return false;
++
+    /* If the last vertex is provoking and the fragment shader uses flat inputs,
+     * we need to unroll to correct the vertex order */
+    return !data->flatshade_first && fs && fs->info.fs.uses_flat_varyings;
+ }
+ 
++/* Whether a draw goes through a struct kk_vertex_order, which fills order: a
++ * triangle fan, or flat inputs taken from the last vertex, in a direct draw
++ * whose primitives are known before it runs. The draw then becomes a list
++ * without an index buffer, and the vertex shader finds each vertex's index. */
++static bool
++kk_reorder_vertices(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
++                    struct kk_vertex_order *order)
++{
++   struct kk_device *dev = kk_cmd_buffer_device(cmd);
++
++   if (data->indirect || data->draw_count != 1 || data->predicate_count > 0 ||
++       cmd->state.shaders[MESA_SHADER_TESS_EVAL] ||
++       cmd->state.shaders[MESA_SHADER_GEOMETRY])
++      return false;
++
++   bool fan = data->prim == MESA_PRIM_TRIANGLE_FAN;
++   if (!fan && !requires_unroll_flatshade(cmd, data))
++      return false;
++
++   /* Restarts move the primitives of a strip or a fan, and of a list with
++    * primitiveTopologyListRestart. A list without it ignores them, as in
++    * requires_unroll_restart. */
++   bool list = data->prim == MESA_PRIM_TRIANGLES || data->prim == MESA_PRIM_LINES;
++   if (data->indexed && data->restart &&
++       (!list || dev->vk.enabled_features.primitiveTopologyListRestart))
++      return false;
++
++   uint32_t count, instances, first_instance;
++   int32_t vertex_offset;
++   if (data->indexed) {
++      const VkDrawIndexedIndirectCommand draw = data->indexed_draws[0];
++      count = draw.indexCount;
++      instances = draw.instanceCount;
++      first_instance = draw.firstInstance;
++      vertex_offset = draw.vertexOffset;
++   } else {
++      const VkDrawIndirectCommand draw = data->draws[0];
++      count = draw.vertexCount;
++      instances = draw.instanceCount;
++      first_instance = draw.firstInstance;
++      vertex_offset = (int32_t)draw.firstVertex;
++   }
++
++   enum kk_vertex_order_prim prim;
++   uint32_t prims, per_prim;
++   switch (data->prim) {
++   case MESA_PRIM_TRIANGLES:
++      prim = KK_VERTEX_ORDER_TRIANGLES;
++      prims = count / 3;
++      per_prim = 3;
++      break;
++   case MESA_PRIM_TRIANGLE_STRIP:
++      prim = KK_VERTEX_ORDER_TRIANGLE_STRIP;
++      prims = count >= 3 ? count - 2 : 0;
++      per_prim = 3;
++      break;
++   case MESA_PRIM_TRIANGLE_FAN:
++      prim = KK_VERTEX_ORDER_TRIANGLE_FAN;
++      prims = count >= 3 ? count - 2 : 0;
++      per_prim = 3;
++      break;
++   case MESA_PRIM_LINES:
++      prim = KK_VERTEX_ORDER_LINES;
++      prims = count / 2;
++      per_prim = 2;
++      break;
++   case MESA_PRIM_LINE_STRIP:
++      prim = KK_VERTEX_ORDER_LINE_STRIP;
++      prims = count >= 2 ? count - 1 : 0;
++      per_prim = 2;
++      break;
++   default:
++      return false;
++   }
++   if (prims > UINT32_MAX / per_prim)
++      return false;
++
++   uint32_t index_size = data->indexed ? data->index_buffer_el_size_B : 0u;
++   *order = (struct kk_vertex_order){
++      .mode = prim | (data->flatshade_first ? 0u : KK_VERTEX_ORDER_LAST) |
++              index_size << KK_VERTEX_ORDER_INDEX_SIZE_SHIFT,
++      .vertex_offset = vertex_offset,
++   };
++   if (index_size) {
++      /* Bound like build_draw_data's index range. An empty or null index
++       * buffer reads index 0 throughout. */
++      uint64_t offset_B =
++         (uint64_t)data->indexed_draws[0].firstIndex * index_size;
++      uint64_t range_B = data->index_buffer.range;
++      order->index_addr = data->index_buffer.addr + offset_B;
++      order->index_count =
++         offset_B < range_B ? MIN2((range_B - offset_B) / index_size,
++                                   UINT32_MAX)
++                            : 0u;
++   }
++
++   /* build_draw_data takes the index buffer as is: Metal must not see it */
++   data->prim = per_prim == 3 ? MESA_PRIM_TRIANGLES : MESA_PRIM_LINES;
++   data->indexed = false;
++   data->index_buffer = (struct kk_addr_range){0};
++   data->index_buffer_el_size_B = 0u;
++   data->restart = false;
++   data->flatshade_first = true;
++   data->draws[0] = (VkDrawIndirectCommand){
++      .vertexCount = prims * per_prim,
++      .instanceCount = instances,
++      .firstVertex = 0,
++      .firstInstance = first_instance,
++   };
++   return true;
++}
++
+ static bool
+ requires_unroll(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+ {
+@@ -2104,6 +2220,34 @@ upload_base_instance(struct kk_cmd_buffer *cmd, const struct kk_draw_data *data)
+    }
+ }
+ 
++/* Puts a draw's kk_vertex_order in its argument table slot, or for a draw
++ * that needs no reordering, a zeroed one, once until a draw needs one again. */
++static void
++kk_bind_vertex_order(struct kk_cmd_buffer *cmd,
++                     const struct kk_vertex_order *order)
++{
++   struct kk_graphics_state *gfx = &cmd->state.gfx;
++   uint64_t addr;
++
++   if (order) {
++      addr = kk_pool_upload(cmd, order, sizeof(*order), 8u).gpu;
++   } else {
++      if (gfx->vertex_order.addr && gfx->vertex_order.addr == gfx->vertex_order.none)
++         return;
++      if (!gfx->vertex_order.none) {
++         const struct kk_vertex_order none = {0};
++         gfx->vertex_order.none =
++            kk_pool_upload(cmd, &none, sizeof(none), 8u).gpu;
++      }
++      addr = gfx->vertex_order.none;
++   }
++   if (unlikely(!addr))
++      return;
++
++   mtl_set_address(cmd->argument_table, addr, KK_VERTEX_ORDER_BINDING);
++   gfx->vertex_order.addr = addr;
++}
++
+ /* Prepares emulation data for stages like tessellation. It also upload system
+  * values not present in Metal such as drawID. gs_restart is set when a GS draw
+  * unrolls primitive restart. */
+@@ -2465,6 +2609,9 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+    bool geom = cmd->state.shaders[MESA_SHADER_GEOMETRY];
+    bool fs = cmd->state.shaders[MESA_SHADER_FRAGMENT];
+ 
++   struct kk_vertex_order order;
++   bool reordered = kk_reorder_vertices(cmd, data, &order);
++
+    bool draw_requires_unroll = requires_unroll(cmd, data);
+    if (draw_requires_unroll || mesa_prim_has_adjacency(data->prim) || tess ||
+        geom) {
+@@ -2531,6 +2678,8 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+     * So we can use the chained stages there. */
+    kk_cmd_barrier_chain_clear_stage(cmd, MTL_STAGE_VERTEX);
+ 
++   kk_bind_vertex_order(cmd, reordered ? &order : NULL);
++
+    for (uint32_t i = 0; i < data->draw_count; i++) {
+       struct kk_draw_data draw_data = build_draw_data(cmd, data, i);
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index 5d47d73..6522874 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -999,6 +999,167 @@ kk_nir_lower_vertex_id_zero_base(struct nir_shader *nir)
+    return progress;
+ }
+ 
++/* The position in a reordered draw's indices of vertex i of its list, per
++ * struct kk_vertex_order */
++static nir_def *
++vertex_order_position(nir_builder *b, nir_def *mode, nir_def *i)
++{
++   nir_def *prim = nir_iand_imm(b, mode, KK_VERTEX_ORDER_PRIM_MASK);
++   nir_def *last = nir_test_mask(b, mode, KK_VERTEX_ORDER_LAST);
++   nir_def *triangles = nir_ult_imm(b, prim, KK_VERTEX_ORDER_LINES);
++   nir_def *strip = nir_ieq_imm(b, prim, KK_VERTEX_ORDER_TRIANGLE_STRIP);
++   nir_def *fan = nir_ieq_imm(b, prim, KK_VERTEX_ORDER_TRIANGLE_FAN);
++
++   /* Vertex k of list primitive p */
++   nir_def *p =
++      nir_bcsel(b, triangles, nir_udiv_imm(b, i, 3), nir_ushr_imm(b, i, 1));
++   nir_def *k = nir_isub(
++      b, i,
++      nir_imul(b, p, nir_bcsel(b, triangles, nir_imm_int(b, 3),
++                               nir_imm_int(b, 2))));
++
++   /* A triangle's vertices in Vulkan's order are 3p, 3p + 1 and 3p + 2 in a
++    * list, p, p + 1 + odd and p + 2 - odd in a strip, and p + 1, p + 2 and 0
++    * in a fan. When the last vertex provokes it is the third in a list and in
++    * an even strip triangle, and the second in an odd one and in a fan: start
++    * there. */
++   nir_def *odd = nir_iand_imm(b, p, 1);
++   nir_def *second = nir_ior(b, fan, nir_iand(b, strip, nir_i2b(b, odd)));
++   nir_def *first =
++      nir_bcsel(b, last,
++                nir_bcsel(b, second, nir_imm_int(b, 1), nir_imm_int(b, 2)),
++                nir_imm_int(b, 0));
++   nir_def *r = nir_iadd(b, first, k);
++   r = nir_bcsel(b, nir_uge_imm(b, r, 3), nir_iadd_imm(b, r, -3), r);
++   nir_def *r0 = nir_ieq_imm(b, r, 0);
++   nir_def *r1 = nir_ieq_imm(b, r, 1);
++
++   nir_def *in_list = nir_iadd(b, nir_imul_imm(b, p, 3), r);
++   nir_def *in_strip = nir_bcsel(
++      b, r0, p,
++      nir_bcsel(b, r1, nir_iadd(b, nir_iadd_imm(b, p, 1), odd),
++                nir_isub(b, nir_iadd_imm(b, p, 2), odd)));
++   nir_def *in_fan =
++      nir_bcsel(b, r0, nir_iadd_imm(b, p, 1),
++                nir_bcsel(b, r1, nir_iadd_imm(b, p, 2), nir_imm_int(b, 0)));
++   nir_def *triangle =
++      nir_bcsel(b, fan, in_fan, nir_bcsel(b, strip, in_strip, in_list));
++
++   /* A line's are 2p and 2p + 1 in a list and p and p + 1 in a strip. When
++    * the last one provokes it goes first. */
++   nir_def *line_start = nir_bcsel(b, nir_ieq_imm(b, prim, KK_VERTEX_ORDER_LINES),
++                                   nir_imul_imm(b, p, 2), p);
++   nir_def *line = nir_iadd(
++      b, line_start, nir_bcsel(b, last, nir_isub(b, nir_imm_int(b, 1), k), k));
++
++   return nir_bcsel(b, triangles, triangle, line);
++}
++
++/* The index at position j of a reordered draw's indices, or j itself without
++ * an index buffer. Past its indices, index 0, like poly_load_index. */
++static nir_def *
++vertex_order_index(nir_builder *b, nir_def *order, nir_def *mode, nir_def *j)
++{
++   nir_def *size = nir_iand_imm(
++      b, nir_ushr_imm(b, mode, KK_VERTEX_ORDER_INDEX_SIZE_SHIFT), 0x7);
++
++   nir_if *indexed = nir_push_if(b, nir_ine_imm(b, size, 0));
++   nir_def *count = nir_load_global_constant(
++      b, 1, 32,
++      nir_iadd_imm(b, order, offsetof(struct kk_vertex_order, index_count)),
++      .align_mul = 4);
++   nir_if *in_range = nir_push_if(b, nir_ult(b, j, count));
++   nir_def *base = nir_load_global_constant(
++      b, 1, 64,
++      nir_iadd_imm(b, order, offsetof(struct kk_vertex_order, index_addr)),
++      .align_mul = 8);
++   nir_def *addr = nir_iadd(b, base, nir_u2u64(b, nir_imul(b, j, size)));
++   /* Read the aligned word an index of 1 or 2 bytes is part of. Its byte
++    * picks a constant shift: NIR masks a variable shift count, so it may drop
++    * an and that keeps one under 32, which MSL doesn't mask. */
++   nir_def *word =
++      nir_load_global_constant(b, 1, 32, nir_iand_imm(b, addr, ~3ull),
++                               .align_mul = 4);
++   nir_def *byte = nir_iand_imm(b, nir_u2u32(b, addr), 3);
++   nir_def *shifted = nir_bcsel(
++      b, nir_ieq_imm(b, byte, 0), word,
++      nir_bcsel(b, nir_ieq_imm(b, byte, 1), nir_ushr_imm(b, word, 8),
++                nir_bcsel(b, nir_ieq_imm(b, byte, 2),
++                          nir_ushr_imm(b, word, 16),
++                          nir_ushr_imm(b, word, 24))));
++   nir_def *mask = nir_bcsel(
++      b, nir_ieq_imm(b, size, 1), nir_imm_int(b, 0xff),
++      nir_bcsel(b, nir_ieq_imm(b, size, 2), nir_imm_int(b, 0xffff),
++                nir_imm_int(b, ~0)));
++   nir_def *read = nir_iand(b, shifted, mask);
++   nir_pop_if(b, in_range);
++   nir_def *index = nir_if_phi(b, read, nir_imm_int(b, 0));
++   nir_pop_if(b, indexed);
++
++   return nir_if_phi(b, index, j);
++}
++
++/* A hardware vertex shader takes its vertex index, and firstVertex or
++ * vertexOffset, from the draw's struct kk_vertex_order when the draw was
++ * reordered. */
++static bool
++kk_nir_lower_vertex_order(nir_shader *nir)
++{
++   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
++
++   bool reads_id = false, reads_first = false;
++   nir_foreach_block(block, impl) {
++      nir_foreach_instr(instr, block) {
++         if (instr->type != nir_instr_type_intrinsic)
++            continue;
++         nir_intrinsic_op op = nir_instr_as_intrinsic(instr)->intrinsic;
++         reads_id |= op == nir_intrinsic_load_vertex_id;
++         reads_first |= op == nir_intrinsic_load_first_vertex;
++      }
++   }
++   if (!reads_id && !reads_first)
++      return nir_no_progress(impl);
++
++   nir_builder b = nir_builder_at(nir_before_impl(impl));
++   nir_def *metal_id = reads_id ? nir_load_vertex_id(&b) : NULL;
++   nir_def *metal_first = reads_first ? nir_load_first_vertex(&b) : NULL;
++   nir_def *order =
++      nir_load_buffer_ptr_kk(&b, 1, 64, .binding = KK_VERTEX_ORDER_BINDING);
++   nir_def *mode = nir_load_global_constant(
++      &b, 1, 32, nir_iadd_imm(&b, order, offsetof(struct kk_vertex_order, mode)),
++      .align_mul = 8);
++
++   nir_if *reordered = nir_push_if(&b, nir_ine_imm(&b, mode, 0));
++   nir_def *offset = nir_load_global_constant(
++      &b, 1, 32,
++      nir_iadd_imm(&b, order, offsetof(struct kk_vertex_order, vertex_offset)),
++      .align_mul = 8);
++   nir_def *reordered_id = NULL;
++   if (reads_id) {
++      nir_def *j = vertex_order_position(&b, mode, metal_id);
++      reordered_id = nir_iadd(&b, vertex_order_index(&b, order, mode, j), offset);
++   }
++   nir_pop_if(&b, reordered);
++   nir_def *id = reads_id ? nir_if_phi(&b, reordered_id, metal_id) : NULL;
++   nir_def *first = reads_first ? nir_if_phi(&b, offset, metal_first) : NULL;
++
++   nir_foreach_block(block, impl) {
++      nir_foreach_instr_safe(instr, block) {
++         if (instr->type != nir_instr_type_intrinsic)
++            continue;
++         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++         if (intr->intrinsic == nir_intrinsic_load_vertex_id &&
++             &intr->def != metal_id)
++            nir_def_replace(&intr->def, id);
++         else if (intr->intrinsic == nir_intrinsic_load_first_vertex &&
++                  &intr->def != metal_first)
++            nir_def_replace(&intr->def, first);
++      }
++   }
++
++   return nir_progress(true, impl, nir_metadata_none);
++}
++
+ /* Consumes nir */
+ static void
+ kk_compile_msl(struct kk_physical_device *pdev, nir_shader *nir,
+@@ -1105,11 +1266,13 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
+          memset(&nir->info.cs, 0, sizeof(nir->info.cs));
+          nir->xfb_info = NULL;
+          NIR_PASS(_, nir, poly_nir_lower_sw_vs);
+-      } else
++      } else {
++         NIR_PASS(_, nir, kk_nir_lower_vertex_order);
+          /* Metal's instance_id contains base_instance. When the emulation path
+           * is taken, since we launch compute, they correctly get translated.
+           * For the non-emulated path we need to subtract base_instance... */
+          NIR_PASS(_, nir, msl_nir_lower_instance_id);
++      }
+    } else if (stage == MESA_SHADER_TESS_CTRL) {
+       /* TODO_KOSMICKRISP: Poly lowering breaks with vectorized I/O less than
+        * 32-bit, which we support. Lower TCS inputs & outputs to scalar. */

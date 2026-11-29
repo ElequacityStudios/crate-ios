@@ -183,22 +183,43 @@ the iPhone 16 are still to do.
   - KosmicKrisp reorders such draws on compute. That ends the render pass
     and starts a new one each time, about 900 Metal passes a frame.
   - X11, vsync and the compositor's copy were each measured and ruled out.
-  - `kosmickrisp-direct-draw-index-list.patch` handles the 51% of those
-    draws that are direct and have no index buffer, plus every fan. Their
-    order is known when they're recorded, so they draw through a small
-    CPU-written index list with the provoking vertex first. There's no
-    compute and no split.
-  - Results on the iPad:
-    - Solid: 96-100 to 67 ms a frame.
-    - Material Preview: 64 to 46 ms.
-    - The Mac improves the same way.
-  - CTS: about 28,400 cases on the Mac give results identical to stock.
-    The flat-shading cases pass on the Mac and the iPad.
-- **Still slow:** indexed draws, the other 49%, still reorder on compute.
-  - Skipping the reorder altogether (wrong colours, timing only) gives
-    42 ms Solid and 26 ms Material on the Mac. That's the upper bound.
-  - Next: the vertex shader reads its own index in rotated order, and
-    the draw goes to Metal without an index buffer.
+- **The fix, `kosmickrisp-vertex-order.patch`:** a direct draw whose
+  primitives are known when it's recorded no longer reorders on compute.
+  That covers fans and last-vertex flat draws, with or without an index
+  buffer, unless primitive restart is on in a strip or a fan.
+  - The draw goes to Metal as a list without an index buffer.
+  - Every hardware vertex shader reads a small struct at argument table
+    slot 3. When the struct says so, the shader works out which of the
+    draw's indices its list vertex is, in Vulkan's order with the
+    provoking vertex rotated first, and reads that index itself.
+  - Draws that need no reordering keep a zeroed struct, bound once.
+  - Indirect, multi-draw, predicated and restart draws still go through
+    compute. In Blender that's about 1% of them.
+- **Results:**
+
+  | ms a frame | Before | Fix | Mac before → fix |
+  |---|---|---|---|
+  | Solid | 96-100 | 40 | 104 → 37 |
+  | Material Preview | 64 | 30 | 66 → 24 |
+
+  The first part, for draws without an index buffer, took the iPad to 67
+  and 46. The rest of what's left is mostly GNOME's frame copy (part 4).
+- **Checks, all identical to stock:**
+  - On the Mac: about 28,400 broad cases, and 7,400 cases picked for this
+    work (fans, provoking vertex, input assembly, primitive restart, draw
+    parameters, index robustness).
+  - A scratch pixel test of 97 scenes: every topology, both provoking
+    modes, no index buffer and 8, 16 and 32-bit indices, instancing, and
+    sequences that mix reordered and plain draws. A driver without the
+    reorder fails 31 of them.
+  - The flat-shading cases pass on the iPad too.
+- **Two traps found on the way:**
+  - KosmicKrisp writes NIR shifts as MSL shifts without masking the count.
+    NIR may drop an `& 31` that it assumes the hardware applies. The patch
+    uses constant shifts only.
+  - `build_draw_data` takes the index buffer even from a draw marked
+    non-indexed, so a draw that drops its indices must clear the buffer
+    and the index size too.
 - **Ruled out:** Metal 4's per-vertex fragment input (`vertex_value<T>`)
   returns junk on M3 (macOS 26.5) and M4 (iOS 27.1), so flat inputs can't
   pick their vertex in the fragment shader.
