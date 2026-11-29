@@ -203,7 +203,15 @@ the iPhone 16 are still to do.
   | Material Preview | 64 | 30 | 66 → 24 |
 
   The first part, for draws without an index buffer, took the iPad to 67
-  and 46. The rest of what's left is mostly GNOME's frame copy (part 4).
+  and 46. The rest of what's left is mostly getting each frame onto the
+  screen: on the iPad, DRAW_WIN takes 3 ms and DRAW_WIN_SWAP 40, with
+  gnome-shell busy for 27-40 ms of CPU each frame. That's GNOME's copy of
+  every Vulkan frame (frame sharing, part 5).
+- **Blender can't orbit by dragging** unless Preferences > Input > Continuous
+  Grab is off. It locks the pointer and reads relative motion. The guest's
+  pointer is crate's absolute tablet, so a locked pointer gets no motion.
+  With it off, middle-drag and the navigation gizmo orbit (Mac harness,
+  through crate's VNC).
 - **Checks, all identical to stock:**
   - On the Mac: about 28,400 broad cases, and 7,400 cases picked for this
     work (fans, provoking vertex, input assembly, primitive restart, draw
