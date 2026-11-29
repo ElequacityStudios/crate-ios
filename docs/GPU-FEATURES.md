@@ -212,6 +212,18 @@ the iPhone 16 are still to do.
   pointer is crate's absolute tablet, so a locked pointer gets no motion.
   With it off, middle-drag and the navigation gizmo orbit (Mac harness,
   through crate's VNC).
+- **Dragging lagged until the pointer paused:** under GNOME, run Blender
+  with `MESA_VK_WSI_PRESENT_MODE=fifo`.
+  - Blender's default present mode doesn't wait for the compositor. With
+    the wl_shm path, every commit costs gnome-shell a full-window copy, and
+    that kept its main thread too busy to paint while the pointer moved.
+  - Measured on the Mac with `BACKEND=jit`, which matches the iPad: 0
+    screen updates during a continuous drag, and 290 ms from a burst of
+    movement to the screen.
+  - With FIFO (`wp_fifo_v1`): 22 updates a second, every Blender frame,
+    and 114 ms.
+  - Input itself is fast: iPad to the guest takes 1-2 ms, gnome-shell to
+    Blender 60 ms at most, and crate's host side a few ms per frame.
 - **Checks, all identical to stock:**
   - On the Mac: about 28,400 broad cases, and 7,400 cases picked for this
     work (fans, provoking vertex, input assembly, primitive restart, draw
