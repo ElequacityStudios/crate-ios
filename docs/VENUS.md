@@ -111,16 +111,14 @@ hang costs frames instead of the guest's desktop.
    - blob map and unmap cost on hvf and jit;
    - the fixed ~3-4 ms per frame vkmark shows whatever the scene;
    - guest `vn_relax` sleeps against host wakeups.
-9. **Sharing Venus frames with the guest's OpenGL.**
-   - Today guest Venus offers no dma-buf, because MoltenVK has none. So Mesa
-     copies every frame on the CPU: about 250 fps for vkmark on Xfce, 32 on
-     GNOME Wayland, and costliest on a phone.
-   - The likely route is IOSurface: MoltenVK exports it (VK_EXT_metal_objects)
-     and ANGLE imports it (EGL_ANGLE_iosurface_client_buffer, built only for
-     macOS upstream).
-   - The pieces: vkr advertising dma-buf and backing exportable images, a
-     resource kind in virglrenderer, the import in vrend, ANGLE for iOS, and
-     sync between the two Vulkan devices. Large.
+9. **Sharing Venus frames with the guest's OpenGL.** Done on the Mac with
+   KosmicKrisp (GPU-FEATURES.md phase 5); iOS is next.
+   - Without it, guest Venus offers no dma-buf, so Mesa copies every frame
+     on the CPU: about 250 fps for vkmark on Xfce, 32 on GNOME Wayland, and
+     costliest on a phone. That's still the case on MoltenVK.
+   - The route: KosmicKrisp's Metal heaps and `VK_EXT_metal_objects`, a
+     Metal resource kind in virglrenderer, and MoltenVK's texture import on
+     ANGLE's device with `EGL_ANGLE_vulkan_image`. No IOSurface.
 10. **Zero-copy scanout** (engine), if a frame-cost number from the Duo calls
     for it.
 

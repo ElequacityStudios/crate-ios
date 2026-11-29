@@ -1,0 +1,1498 @@
+virglrenderer main: share Venus frames with vrend on Apple hosts, which have
+no dma-bufs, instead of the guest's WSI copying every frame on the CPU.
+
+When Venus's driver is KosmicKrisp (VK_EXT_external_memory_metal and
+VK_EXT_metal_objects), vkr offers the guest VK_EXT_external_memory_dma_buf
+and backs those allocations with the driver's Metal heaps. Their blob
+resources are a new kind, VIRGL_RESOURCE_METAL, with no fd: they hold the
+memory's id<MTLBuffer> and, once an image the memory is dedicated to is
+bound, its id<MTLTexture>. The render server runs as threads of this
+process, so it hands vrend a pointer to them (render protocol: a new
+`metal` field in the create-resource reply).
+
+vrend imports such a resource at PIPE_RESOURCE_SET_TYPE: the image's
+texture, or a linear texture over the buffer with the format, size and
+stride the guest gives (the guest's WSI mostly hands the compositor a
+linear buffer it copied the frame into). MoltenVK wraps the texture in a
+VkImage on ANGLE's own device (EGL_ANGLE_device_vulkan,
+VkImportMetalTextureInfoEXT), EGL_ANGLE_vulkan_image makes that an
+EGLImage, and glAcquireTexturesANGLE hands it to GL.
+
+MoltenVK keeps the copy: it has both extensions but hasn't been tried.
+VKR_NO_METAL_SHARE=1 turns sharing off. Nothing on the host imports such
+memory back into Venus, so the guest's dma-buf is offered as export only.
+
+diff --git a/server/render_context.c b/server/render_context.c
+index b44b5b5..fa6ea36 100644
+--- a/server/render_context.c
++++ b/server/render_context.c
+@@ -109,12 +109,20 @@ render_context_dispatch_create_resource(struct render_context *ctx,
+       .fd_type = VIRGL_RESOURCE_FD_INVALID,
+    };
+    int res_fd;
++   void *metal = NULL;
+    bool ok = render_state_create_resource(ctx->ctx_id, req->res_id, req->blob_id,
+                                           req->blob_size, req->blob_flags, &reply.fd_type,
+-                                          &res_fd, &reply.map_info, &reply.vulkan_info);
++                                          &res_fd, &reply.map_info, &reply.vulkan_info,
++                                          &metal);
+    if (!ok)
+       return render_socket_send_reply(&ctx->socket, &reply, sizeof(reply));
+ 
++   /* crate: a pointer, no fd (see render_context_op_create_resource_reply) */
++   if (reply.fd_type == VIRGL_RESOURCE_METAL) {
++      reply.metal = (uint64_t)(uintptr_t)metal;
++      return render_socket_send_reply(&ctx->socket, &reply, sizeof(reply));
++   }
++
+    ok =
+       render_socket_send_reply_with_fds(&ctx->socket, &reply, sizeof(reply), &res_fd, 1);
+    close(res_fd);
+diff --git a/server/render_protocol.h b/server/render_protocol.h
+index cae94a0..7b9c097 100644
+--- a/server/render_protocol.h
++++ b/server/render_protocol.h
+@@ -150,7 +150,12 @@ struct render_context_op_create_resource_reply {
+    uint32_t map_info; /* VIRGL_RENDERER_MAP_* */
+    /* vulkan_info is set if the fd_type is VIRGL_RESOURCE_FD_OPAQUE */
+    struct virgl_resource_vulkan_info vulkan_info;
+-   /* followed by 1 fd if not VIRGL_RESOURCE_FD_INVALID */
++   /* crate: for VIRGL_RESOURCE_METAL, a struct virgl_resource_metal
++    * pointer, which only a render server running as threads of this process
++    * can send */
++   uint64_t metal;
++   /* followed by 1 fd if not VIRGL_RESOURCE_FD_INVALID or
++    * VIRGL_RESOURCE_METAL */
+ };
+ 
+ /* Import a blob resource to the context
+diff --git a/server/render_state.c b/server/render_state.c
+index bc7f8e1..e2fa8bb 100644
+--- a/server/render_state.c
++++ b/server/render_state.c
+@@ -226,12 +226,13 @@ render_state_create_resource(uint32_t ctx_id,
+                              enum virgl_resource_fd_type *out_fd_type,
+                              int *out_res_fd,
+                              uint32_t *out_map_info,
+-                             struct virgl_resource_vulkan_info *out_vulkan_info)
++                             struct virgl_resource_vulkan_info *out_vulkan_info,
++                             void **out_metal)
+ {
+    SCOPE_LOCK_RENDERER();
+    return vkr_renderer_create_resource(ctx_id, res_id, blob_id, blob_size, blob_flags,
+                                        out_fd_type, out_res_fd, out_map_info,
+-                                       out_vulkan_info);
++                                       out_vulkan_info, out_metal);
+ }
+ 
+ bool
+diff --git a/server/render_state.h b/server/render_state.h
+index 98de272..869459b 100644
+--- a/server/render_state.h
++++ b/server/render_state.h
+@@ -41,7 +41,8 @@ render_state_create_resource(uint32_t ctx_id,
+                              enum virgl_resource_fd_type *out_fd_type,
+                              int *out_res_fd,
+                              uint32_t *out_map_info,
+-                             struct virgl_resource_vulkan_info *out_vulkan_info);
++                             struct virgl_resource_vulkan_info *out_vulkan_info,
++                             void **out_metal);
+ 
+ bool
+ render_state_import_resource(uint32_t ctx_id,
+diff --git a/src/meson.build b/src/meson.build
+index 1603fef..8e048fa 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -85,6 +85,7 @@ venus_sources = [
+    'venus/vkr_image.c',
+    'venus/vkr_instance.c',
+    'venus/vkr_library.c',
++   'venus/vkr_metal.c',
+    'venus/vkr_physical_device.c',
+    'venus/vkr_pipeline.c',
+    'venus/vkr_query_pool.c',
+diff --git a/src/proxy/proxy_context.c b/src/proxy/proxy_context.c
+index 841b19c..de88e91 100644
+--- a/src/proxy/proxy_context.c
++++ b/src/proxy/proxy_context.c
+@@ -372,6 +372,27 @@ proxy_context_get_blob(struct virgl_context *base,
+       return -1;
+    }
+ 
++   /* crate: a pointer, no fd (see render_context_op_create_resource_reply) */
++   if (reply.fd_type == VIRGL_RESOURCE_METAL) {
++#if defined(ENABLE_SAME_PROCESS_RENDER_SERVER) && defined(ENABLE_RENDER_SERVER_WORKER_THREAD)
++      if (reply_fd_count)
++         close(reply_fd);
++      if (!reply.metal) {
++         proxy_log("no Metal share for blob %" PRIu64, blob_id);
++         return -1;
++      }
++      blob->type = VIRGL_RESOURCE_METAL;
++      blob->metal = (struct virgl_resource_metal *)(uintptr_t)reply.metal;
++      blob->map_info = reply.map_info;
++      proxy_context_resource_add(ctx, res_id);
++      return 0;
++#else
++      proxy_log("Metal blob %" PRIu64 " from a render server in another process",
++                blob_id);
++      return -1;
++#endif
++   }
++
+    if (!reply_fd_count) {
+       proxy_log("invalid reply for blob %" PRIu64, blob_id);
+       return -1;
+diff --git a/src/venus/vkr_buffer.c b/src/venus/vkr_buffer.c
+index bba1f6a..478d1e0 100644
+--- a/src/venus/vkr_buffer.c
++++ b/src/venus/vkr_buffer.c
+@@ -5,6 +5,8 @@
+ 
+ #include "vkr_buffer.h"
+ 
++#include "vkr_metal.h"
++
+ #include "vkr_buffer_gen.h"
+ #include "vkr_physical_device.h"
+ 
+@@ -37,6 +39,16 @@ vkr_dispatch_vkCreateBuffer(struct vn_dispatch_context *dispatch,
+     * vkr_physical_device_init_memory_properties as well.
+     */
+ 
++   /* crate: the guest's dma-buf is the driver's Metal heap */
++   struct vkr_device *dev = vkr_device_from_handle(args->device);
++   if (dev->physical_device->use_metal_share) {
++      VkExternalMemoryBufferCreateInfo *ext_info =
++         (VkExternalMemoryBufferCreateInfo *)vkr_find_struct(
++            args->pCreateInfo->pNext, VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO);
++      if (ext_info)
++         ext_info->handleTypes = vkr_metal_host_handle_types(ext_info->handleTypes);
++   }
++
+    vkr_buffer_create_and_add(dispatch->data, args);
+ }
+ 
+diff --git a/src/venus/vkr_context.c b/src/venus/vkr_context.c
+index 03b46bc..ec06a77 100644
+--- a/src/venus/vkr_context.c
++++ b/src/venus/vkr_context.c
+@@ -345,6 +345,17 @@ vkr_context_create_resource_from_device_memory(struct vkr_context *ctx,
+    if (!vkr_device_memory_export_blob(mem, blob_size, blob_flags, &blob))
+       return false;
+ 
++   /* crate: Metal memory has no fd to keep, and nothing here imports it */
++   if (blob.type == VIRGL_RESOURCE_METAL) {
++      if (!vkr_context_import_resource_internal(ctx, res_id, blob_size, blob.type, -1,
++                                                NULL)) {
++         blob.metal->unref(blob.metal);
++         return false;
++      }
++      *out_blob = blob;
++      return true;
++   }
++
+    /* If memory might get exported for external memory sharing purpose, store a
+     * dup'ed fd in vkr_resource for:
+     * - vkAllocateMemory for external memory re-import
+diff --git a/src/venus/vkr_device.c b/src/venus/vkr_device.c
+index 7dac42a..b901aa4 100644
+--- a/src/venus/vkr_device.c
++++ b/src/venus/vkr_device.c
+@@ -135,6 +135,8 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
+    ext_count += physical_dev->KHR_external_memory_fd;
+    ext_count += physical_dev->EXT_external_memory_dma_buf;
+    ext_count += physical_dev->KHR_external_fence_fd;
++   /* crate: the Metal extensions in place of the guest's dma-buf ones */
++   ext_count += physical_dev->use_metal_share ? 2 : 0;
+    if (ext_count > args->pCreateInfo->enabledExtensionCount) {
+       exts = malloc(sizeof(*exts) * ext_count);
+       if (!exts) {
+@@ -148,6 +150,10 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
+          const char *name = args->pCreateInfo->ppEnabledExtensionNames[i];
+          if (!strcmp(name, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME))
+             has_external_memory_host = true;
++         if (physical_dev->use_metal_share &&
++             (!strcmp(name, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME) ||
++              !strcmp(name, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME)))
++            continue;
+          exts[ext_count++] = name;
+       }
+ 
+@@ -161,6 +167,10 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
+          exts[ext_count++] = "VK_EXT_external_memory_dma_buf";
+       if (physical_dev->KHR_external_fence_fd)
+          exts[ext_count++] = "VK_KHR_external_fence_fd";
++      if (physical_dev->use_metal_share) {
++         exts[ext_count++] = "VK_EXT_external_memory_metal";
++         exts[ext_count++] = "VK_EXT_metal_objects";
++      }
+ 
+       ((VkDeviceCreateInfo *)args->pCreateInfo)->ppEnabledExtensionNames = exts;
+       ((VkDeviceCreateInfo *)args->pCreateInfo)->enabledExtensionCount = ext_count;
+@@ -189,6 +199,11 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
+                               args->pCreateInfo->ppEnabledExtensionNames,
+                               args->pCreateInfo->enabledExtensionCount);
+ 
++   if (physical_dev->use_metal_share) {
++      dev->ExportMetalObjectsEXT = (PFN_vkExportMetalObjectsEXT)vk->GetDeviceProcAddr(
++         dev->base.handle.device, "vkExportMetalObjectsEXT");
++   }
++
+    if (physical_dev->EXT_external_memory_host) {
+       dev->GetMemoryHostPointerPropertiesEXT =
+          (PFN_vkGetMemoryHostPointerPropertiesEXT)vk->GetDeviceProcAddr(
+diff --git a/src/venus/vkr_device.h b/src/venus/vkr_device.h
+index 28ceefe..da06802 100644
+--- a/src/venus/vkr_device.h
++++ b/src/venus/vkr_device.h
+@@ -29,6 +29,9 @@ struct vkr_device {
+ 
+    /* set when EXT_external_memory_host is supported */
+    PFN_vkGetMemoryHostPointerPropertiesEXT GetMemoryHostPointerPropertiesEXT;
++
++   /* crate: see vkr_metal.h */
++   PFN_vkExportMetalObjectsEXT ExportMetalObjectsEXT;
+ };
+ VKR_DEFINE_OBJECT_CAST(device, VK_OBJECT_TYPE_DEVICE, VkDevice)
+ 
+diff --git a/src/venus/vkr_device_memory.c b/src/venus/vkr_device_memory.c
+index 7345b25..fb93915 100644
+--- a/src/venus/vkr_device_memory.c
++++ b/src/venus/vkr_device_memory.c
+@@ -5,6 +5,8 @@
+ 
+ #include "vkr_device_memory.h"
+ 
++#include "vkr_metal.h"
++
+ #include <math.h>
+ #include <sys/mman.h>
+ #include <sys/stat.h>
+@@ -529,6 +531,20 @@ vkr_fix_export_info(struct vkr_device *dev,
+    if (physical_dev->gbm_device)
+       return vkr_fix_alloc_info_with_gbm_import(dev, alloc_info, local_info);
+ 
++   /* crate: a Metal heap the guest takes for a dma-buf, shared with vrend as
++    * the texture of the image the memory is dedicated to */
++   if ((export_info->handleTypes & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) &&
++       physical_dev->use_metal_share) {
++      local_info->export = (VkExportMemoryAllocateInfo){
++         .sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
++         .pNext = alloc_info->pNext,
++         .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT,
++      };
++      alloc_info->pNext = &local_info->export;
++      local_info->valid_fd_types = 1 << VIRGL_RESOURCE_METAL;
++      return VK_SUCCESS;
++   }
++
+    if ((export_info->handleTypes & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) &&
+        physical_dev->is_dma_buf_fd_export_supported) {
+       local_info->export = (VkExportMemoryAllocateInfo){
+@@ -708,6 +724,17 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+    mem->shm = blob_info.shm;
+    mem->allocation_size = alloc_info->allocationSize;
+    mem->memory_type_index = alloc_info->memoryTypeIndex;
++
++   if (mem->valid_fd_types & (1 << VIRGL_RESOURCE_METAL)) {
++      /* handles in alloc_info are the driver's by now */
++      const VkMemoryDedicatedAllocateInfo *dedicated = vkr_find_struct(
++         alloc_info->pNext, VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO);
++      mem->metal_share =
++         vkr_metal_share_create(dev, mem->base.handle.device_memory,
++                                dedicated ? dedicated->image : VK_NULL_HANDLE);
++      if (!mem->metal_share)
++         mem->valid_fd_types = 0;
++   }
+ }
+ 
+ static void
+@@ -862,6 +889,8 @@ vkr_device_memory_release(struct vkr_device_memory *mem)
+       vkr_gbm_bo_destroy(mem->gbm_bo);
+    if (mem->udmabuf_fd >= 0)
+       close(mem->udmabuf_fd);
++   if (mem->metal_share)
++      vkr_metal_share_unref(mem->metal_share);
+ }
+ 
+ bool
+@@ -895,6 +924,21 @@ vkr_device_memory_export_blob(struct vkr_device_memory *mem,
+                                       : VIRGL_RENDERER_MAP_CACHE_WC;
+    }
+ 
++   if (mem->valid_fd_types & (1 << VIRGL_RESOURCE_METAL)) {
++      if (blob_flags & VIRGL_RENDERER_BLOB_FLAG_USE_MAPPABLE) {
++         vkr_log("mem shared as a Metal texture cannot be mapped");
++         return false;
++      }
++
++      mem->exported = true;
++      *out_blob = (struct virgl_context_blob){
++         .type = VIRGL_RESOURCE_METAL,
++         .metal = vkr_metal_share_ref(mem->metal_share),
++         .map_info = map_info,
++      };
++      return true;
++   }
++
+    if (mem->valid_fd_types & (1 << VIRGL_RESOURCE_FD_SHM)) {
+       assert(mem->shm);
+       if (blob_size > mem->shm->size) {
+diff --git a/src/venus/vkr_device_memory.h b/src/venus/vkr_device_memory.h
+index 39ac8fb..2fe021b 100644
+--- a/src/venus/vkr_device_memory.h
++++ b/src/venus/vkr_device_memory.h
+@@ -34,6 +34,10 @@ struct vkr_device_memory {
+    uint32_t memory_type_index;
+ 
+    bool exported;
++
++   /* crate: memory exported to the guest as a dma-buf and shared with vrend
++    * as a Metal texture; see vkr_metal.h */
++   struct vkr_metal_share *metal_share;
+ };
+ VKR_DEFINE_OBJECT_CAST(device_memory, VK_OBJECT_TYPE_DEVICE_MEMORY, VkDeviceMemory)
+ 
+diff --git a/src/venus/vkr_image.c b/src/venus/vkr_image.c
+index df4bf74..1bb5f31 100644
+--- a/src/venus/vkr_image.c
++++ b/src/venus/vkr_image.c
+@@ -5,6 +5,9 @@
+ 
+ #include "vkr_image.h"
+ 
++#include "vkr_device_memory.h"
++#include "vkr_metal.h"
++
+ #include "vkr_image_gen.h"
+ #include "vkr_context.h"
+ #include "vkr_physical_device.h"
+@@ -32,6 +35,16 @@ vkr_dispatch_vkCreateImage(struct vn_dispatch_context *dispatch,
+     * situation because the app does not consider the memory external.
+     */
+ 
++   /* crate: the guest's dma-buf is the driver's Metal heap */
++   struct vkr_device *dev = vkr_device_from_handle(args->device);
++   if (dev->physical_device->use_metal_share) {
++      VkExternalMemoryImageCreateInfo *ext_info =
++         (VkExternalMemoryImageCreateInfo *)vkr_find_struct(
++            args->pCreateInfo->pNext, VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO);
++      if (ext_info)
++         ext_info->handleTypes = vkr_metal_host_handle_types(ext_info->handleTypes);
++   }
++
+    struct vkr_image *image = vkr_image_create_and_add(dispatch->data, args);
+    if (image)
+       image->tiling = args->pCreateInfo->tiling;
+@@ -133,11 +146,15 @@ vkr_dispatch_vkBindImageMemory(struct vn_dispatch_context *dispatch,
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++   struct vkr_device_memory *mem = vkr_device_memory_from_handle(args->memory);
++
+    vn_replace_vkBindImageMemory_args_handle(args);
+    args->ret =
+       vk->BindImageMemory(args->device, args->image, args->memory, args->memoryOffset);
+    if (args->ret != VK_SUCCESS)
+       vkr_image_bind_failed(dispatch, args->ret);
++   else if (mem && mem->metal_share)
++      vkr_metal_share_image_bound(dev, mem->metal_share, args->image);
+ }
+ 
+ static void
+@@ -147,10 +164,23 @@ vkr_dispatch_vkBindImageMemory2(struct vn_dispatch_context *dispatch,
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++   /* crate: the memories, before their handles are replaced */
++   struct vkr_device_memory *mems[16];
++   const uint32_t mem_count = MIN2(args->bindInfoCount, ARRAY_SIZE(mems));
++   for (uint32_t i = 0; i < mem_count; i++)
++      mems[i] = vkr_device_memory_from_handle(args->pBindInfos[i].memory);
++
+    vn_replace_vkBindImageMemory2_args_handle(args);
+    args->ret = vk->BindImageMemory2(args->device, args->bindInfoCount, args->pBindInfos);
+-   if (args->ret != VK_SUCCESS)
++   if (args->ret != VK_SUCCESS) {
+       vkr_image_bind_failed(dispatch, args->ret);
++      return;
++   }
++   for (uint32_t i = 0; i < mem_count; i++) {
++      if (mems[i] && mems[i]->metal_share)
++         vkr_metal_share_image_bound(dev, mems[i]->metal_share,
++                                     args->pBindInfos[i].image);
++   }
+ }
+ 
+ static void
+diff --git a/src/venus/vkr_metal.c b/src/venus/vkr_metal.c
+new file mode 100644
+index 0000000..acc7780
+--- /dev/null
++++ b/src/venus/vkr_metal.c
+@@ -0,0 +1,187 @@
++/*
++ * Copyright 2026 crate's authors
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "vkr_metal.h"
++
++#include <stdlib.h>
++
++#ifdef __APPLE__
++#include <CoreFoundation/CoreFoundation.h>
++#endif
++
++#include "virgl_resource.h"
++#include "vkr_device.h"
++#include "vkr_physical_device.h"
++
++struct vkr_metal_share {
++   struct virgl_resource_metal base;
++   int refcount;
++
++   /* id<MTLBuffer> over the memory, retained */
++   void *buffer;
++
++   VkImage image;
++   /* id<MTLTexture>, retained, once the image is bound */
++   void *texture;
++};
++
++#ifndef __APPLE__
++#define CFRetain(object) ((void)(object))
++#define CFRelease(object) ((void)(object))
++#endif
++
++bool
++vkr_metal_share_available(struct vkr_physical_device *physical_dev)
++{
++#ifndef __APPLE__
++   return false;
++#endif
++   if (!physical_dev->EXT_external_memory_metal || !physical_dev->EXT_metal_objects ||
++       physical_dev->EXT_external_memory_dma_buf || getenv("VKR_NO_METAL_SHARE"))
++      return false;
++
++   /* KosmicKrisp only, the driver it was made and tested with. MoltenVK has
++    * both extensions too, but keeps the copy until it's tried. */
++   VkPhysicalDeviceDriverProperties driver_props = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
++   };
++   VkPhysicalDeviceProperties2 props2 = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
++      .pNext = &driver_props,
++   };
++   physical_dev->proc_table.GetPhysicalDeviceProperties2(
++      physical_dev->base.handle.physical_device, &props2);
++   return driver_props.driverID == VK_DRIVER_ID_MESA_KOSMICKRISP;
++}
++
++VkExternalMemoryHandleTypeFlags
++vkr_metal_host_handle_types(VkExternalMemoryHandleTypeFlags guest_types)
++{
++   VkExternalMemoryHandleTypeFlags types =
++      guest_types & ~VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
++   if (guest_types & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT)
++      types |= VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT;
++   return types;
++}
++
++static VkExternalMemoryHandleTypeFlags
++guest_handle_types(VkExternalMemoryHandleTypeFlags host_types)
++{
++   return (host_types & VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT)
++             ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
++             : 0;
++}
++
++void
++vkr_metal_guest_memory_properties(VkExternalMemoryProperties *props)
++{
++   props->externalMemoryFeatures &= ~VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT;
++   props->exportFromImportedHandleTypes =
++      guest_handle_types(props->exportFromImportedHandleTypes);
++   props->compatibleHandleTypes = guest_handle_types(props->compatibleHandleTypes);
++}
++
++static void *
++vkr_metal_share_get_texture(struct virgl_resource_metal *metal)
++{
++   struct vkr_metal_share *share = (struct vkr_metal_share *)metal;
++   void *texture = __atomic_load_n(&share->texture, __ATOMIC_ACQUIRE);
++   if (texture)
++      CFRetain((CFTypeRef)texture);
++   return texture;
++}
++
++static void *
++vkr_metal_share_get_buffer(struct virgl_resource_metal *metal)
++{
++   struct vkr_metal_share *share = (struct vkr_metal_share *)metal;
++   CFRetain((CFTypeRef)share->buffer);
++   return share->buffer;
++}
++
++static void
++vkr_metal_share_unref_base(struct virgl_resource_metal *metal)
++{
++   vkr_metal_share_unref((struct vkr_metal_share *)metal);
++}
++
++struct vkr_metal_share *
++vkr_metal_share_create(struct vkr_device *dev, VkDeviceMemory memory, VkImage dedicated_image)
++{
++   if (!dev->ExportMetalObjectsEXT)
++      return NULL;
++
++   VkExportMetalBufferInfoEXT buffer_info = {
++      .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_BUFFER_INFO_EXT,
++      .memory = memory,
++   };
++   VkExportMetalObjectsInfoEXT objects_info = {
++      .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT,
++      .pNext = &buffer_info,
++   };
++   dev->ExportMetalObjectsEXT(dev->base.handle.device, &objects_info);
++   if (!buffer_info.mtlBuffer) {
++      vkr_log("no Metal buffer to share for exported memory");
++      return NULL;
++   }
++
++   struct vkr_metal_share *share = calloc(1, sizeof(*share));
++   if (!share)
++      return NULL;
++
++   share->base.get_texture = vkr_metal_share_get_texture;
++   share->base.get_buffer = vkr_metal_share_get_buffer;
++   share->base.unref = vkr_metal_share_unref_base;
++   share->refcount = 1;
++   CFRetain((CFTypeRef)buffer_info.mtlBuffer);
++   share->buffer = (void *)buffer_info.mtlBuffer;
++   share->image = dedicated_image;
++   return share;
++}
++
++struct virgl_resource_metal *
++vkr_metal_share_ref(struct vkr_metal_share *share)
++{
++   __atomic_add_fetch(&share->refcount, 1, __ATOMIC_RELAXED);
++   return &share->base;
++}
++
++void
++vkr_metal_share_unref(struct vkr_metal_share *share)
++{
++   if (__atomic_sub_fetch(&share->refcount, 1, __ATOMIC_ACQ_REL))
++      return;
++   if (share->texture)
++      CFRelease((CFTypeRef)share->texture);
++   CFRelease((CFTypeRef)share->buffer);
++   free(share);
++}
++
++void
++vkr_metal_share_image_bound(struct vkr_device *dev,
++                            struct vkr_metal_share *share,
++                            VkImage image)
++{
++   if (image != share->image || share->texture || !dev->ExportMetalObjectsEXT)
++      return;
++
++   VkExportMetalTextureInfoEXT texture_info = {
++      .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT,
++      .image = image,
++      .plane = VK_IMAGE_ASPECT_PLANE_0_BIT,
++   };
++   VkExportMetalObjectsInfoEXT objects_info = {
++      .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT,
++      .pNext = &texture_info,
++   };
++   dev->ExportMetalObjectsEXT(dev->base.handle.device, &objects_info);
++   if (!texture_info.mtlTexture) {
++      vkr_log("no Metal texture to share for an exported image");
++      return;
++   }
++
++   CFRetain((CFTypeRef)texture_info.mtlTexture);
++   __atomic_store_n(&share->texture, (void *)texture_info.mtlTexture, __ATOMIC_RELEASE);
++}
+diff --git a/src/venus/vkr_metal.h b/src/venus/vkr_metal.h
+new file mode 100644
+index 0000000..aa650b7
+--- /dev/null
++++ b/src/venus/vkr_metal.h
+@@ -0,0 +1,61 @@
++/*
++ * Copyright 2026 crate's authors
++ * SPDX-License-Identifier: MIT
++ */
++
++/* crate: Venus frames shared with vrend on Apple hosts, which have no
++ * dma-bufs. A driver that shares memory as Metal heaps and its images as
++ * Metal textures (VK_EXT_external_memory_metal, VK_EXT_metal_objects) still
++ * gives the guest dma-buf export, so the guest's WSI hands the compositor
++ * buffers instead of copying every frame on the CPU. Such memory is heap
++ * memory here, its blob resource a VIRGL_RESOURCE_METAL, and vrend
++ * imports it through ANGLE: as the texture of the image bound to it, or as
++ * a linear texture over its buffer.
++ */
++
++#ifndef VKR_METAL_H
++#define VKR_METAL_H
++
++#include "vkr_common.h"
++
++struct virgl_resource_metal;
++struct vkr_device;
++struct vkr_metal_share;
++struct vkr_physical_device;
++
++/* Whether the driver can share memory and images as Metal objects, and the
++ * guest should be offered dma-buf export backed by them. VKR_NO_METAL_SHARE
++ * turns it off. */
++bool
++vkr_metal_share_available(struct vkr_physical_device *physical_dev);
++
++/* The guest's dma-buf handle type as the driver's Metal heap type */
++VkExternalMemoryHandleTypeFlags
++vkr_metal_host_handle_types(VkExternalMemoryHandleTypeFlags guest_types);
++
++/* The driver's Metal heap properties as the guest's dma-buf ones: exportable
++ * only, since nothing on this host makes a dma-buf for it to import. */
++void
++vkr_metal_guest_memory_properties(VkExternalMemoryProperties *props);
++
++/* An exported memory's share: its buffer, and the texture of the image the
++ * memory is dedicated to once that is bound. The guest's WSI mostly gives
++ * the compositor a linear buffer it copied the image into, not the image. */
++struct vkr_metal_share *
++vkr_metal_share_create(struct vkr_device *dev, VkDeviceMemory memory, VkImage dedicated_image);
++
++/* A reference for the memory's resource */
++struct virgl_resource_metal *
++vkr_metal_share_ref(struct vkr_metal_share *share);
++
++void
++vkr_metal_share_unref(struct vkr_metal_share *share);
++
++/* After an image is bound to the share's memory: keeps its texture, when it
++ * is the image the memory is dedicated to. */
++void
++vkr_metal_share_image_bound(struct vkr_device *dev,
++                            struct vkr_metal_share *share,
++                            VkImage image);
++
++#endif /* VKR_METAL_H */
+diff --git a/src/venus/vkr_physical_device.c b/src/venus/vkr_physical_device.c
+index fd3d036..e8fedcb 100644
+--- a/src/venus/vkr_physical_device.c
++++ b/src/venus/vkr_physical_device.c
+@@ -5,6 +5,8 @@
+ 
+ #include "vkr_physical_device.h"
+ 
++#include "vkr_metal.h"
++
+ #include "vn_protocol_renderer_device.h"
+ 
+ #include "vkr_context.h"
+@@ -379,6 +381,10 @@ vkr_physical_device_init_extensions(struct vkr_physical_device *physical_dev)
+          physical_dev->EXT_external_memory_host = true;
+       else if (!strcmp(props->extensionName, "VK_KHR_portability_subset"))
+          physical_dev->KHR_portability_subset = true;
++      else if (!strcmp(props->extensionName, "VK_EXT_external_memory_metal"))
++         physical_dev->EXT_external_memory_metal = true;
++      else if (!strcmp(props->extensionName, "VK_EXT_metal_objects"))
++         physical_dev->EXT_metal_objects = true;
+ 
+       if (vkr_heap_memory_percent > 0 &&
+           !strcmp(props->extensionName, "VK_EXT_memory_budget"))
+@@ -436,6 +442,26 @@ vkr_physical_device_init_extensions(struct vkr_physical_device *physical_dev)
+       }
+    }
+ 
++   /* crate: dma-buf export for the guest's WSI, backed by Metal heaps (see
++    * vkr_metal.h). Never enabled on the driver: vkr_dispatch_vkCreateDevice
++    * swaps it for the Metal extensions.
++    */
++   physical_dev->use_metal_share = vkr_metal_share_available(physical_dev);
++   if (physical_dev->use_metal_share) {
++      VkExtensionProperties *new_exts =
++         realloc(exts, sizeof(*exts) * (advertised_count + 1));
++      if (new_exts) {
++         exts = new_exts;
++         strcpy(new_exts[advertised_count].extensionName,
++                VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
++         new_exts[advertised_count].specVersion = 1;
++         advertised_count++;
++         vkr_log("guest dma-buf export shares Metal heaps");
++      } else {
++         physical_dev->use_metal_share = false;
++      }
++   }
++
+    physical_dev->extensions = realloc(exts, sizeof(*exts) * advertised_count);
+    physical_dev->extension_count = advertised_count;
+ }
+@@ -847,9 +873,30 @@ vkr_dispatch_vkGetPhysicalDeviceImageFormatProperties2(
+       vkr_physical_device_from_handle(args->physicalDevice);
+    struct vn_physical_device_proc_table *vk = &physical_dev->proc_table;
+ 
++   /* crate: the guest's dma-buf is the driver's Metal heap */
++   VkPhysicalDeviceExternalImageFormatInfo *ext_info = NULL;
++   if (physical_dev->use_metal_share) {
++      ext_info = (VkPhysicalDeviceExternalImageFormatInfo *)vkr_find_struct(
++         args->pImageFormatInfo->pNext,
++         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO);
++      if (ext_info && ext_info->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT)
++         ext_info->handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT;
++      else
++         ext_info = NULL;
++   }
++
+    vn_replace_vkGetPhysicalDeviceImageFormatProperties2_args_handle(args);
+    args->ret = vk->GetPhysicalDeviceImageFormatProperties2(
+       args->physicalDevice, args->pImageFormatInfo, args->pImageFormatProperties);
++
++   if (ext_info && args->ret == VK_SUCCESS) {
++      VkExternalImageFormatProperties *ext_props =
++         (VkExternalImageFormatProperties *)vkr_find_struct(
++            args->pImageFormatProperties->pNext,
++            VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES);
++      if (ext_props)
++         vkr_metal_guest_memory_properties(&ext_props->externalMemoryProperties);
++   }
+ }
+ 
+ static void
+@@ -875,9 +922,21 @@ vkr_dispatch_vkGetPhysicalDeviceExternalBufferProperties(
+       vkr_physical_device_from_handle(args->physicalDevice);
+    struct vn_physical_device_proc_table *vk = &physical_dev->proc_table;
+ 
++   /* crate: the guest's dma-buf is the driver's Metal heap */
++   const bool metal = physical_dev->use_metal_share &&
++                      args->pExternalBufferInfo->handleType ==
++                         VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
++   if (metal)
++      ((VkPhysicalDeviceExternalBufferInfo *)args->pExternalBufferInfo)->handleType =
++         VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT;
++
+    vn_replace_vkGetPhysicalDeviceExternalBufferProperties_args_handle(args);
+    vk->GetPhysicalDeviceExternalBufferProperties(
+       args->physicalDevice, args->pExternalBufferInfo, args->pExternalBufferProperties);
++
++   if (metal)
++      vkr_metal_guest_memory_properties(
++         &args->pExternalBufferProperties->externalMemoryProperties);
+ }
+ 
+ static void
+diff --git a/src/venus/vkr_physical_device.h b/src/venus/vkr_physical_device.h
+index 092d5a8..dd388c0 100644
+--- a/src/venus/vkr_physical_device.h
++++ b/src/venus/vkr_physical_device.h
+@@ -30,6 +30,11 @@ struct vkr_physical_device {
+ 
+    bool EXT_external_memory_host;
+ 
++   /* crate: see vkr_metal.h */
++   bool EXT_external_memory_metal;
++   bool EXT_metal_objects;
++   bool use_metal_share;
++
+    VkPhysicalDeviceMemoryProperties memory_properties;
+    bool mem_type_spoof;
+    VkPhysicalDeviceIDProperties id_properties;
+diff --git a/src/venus/vkr_renderer.c b/src/venus/vkr_renderer.c
+index 5dfb891..02a2b81 100644
+--- a/src/venus/vkr_renderer.c
++++ b/src/venus/vkr_renderer.c
+@@ -180,7 +180,8 @@ vkr_renderer_create_resource(uint32_t ctx_id,
+                              enum virgl_resource_fd_type *out_fd_type,
+                              int *out_res_fd,
+                              uint32_t *out_map_info,
+-                             struct virgl_resource_vulkan_info *out_vulkan_info)
++                             struct virgl_resource_vulkan_info *out_vulkan_info,
++                             void **out_metal)
+ {
+    TRACE_FUNC();
+ 
+@@ -196,11 +197,12 @@ vkr_renderer_create_resource(uint32_t ctx_id,
+       return false;
+ 
+    assert(blob.type == VIRGL_RESOURCE_FD_SHM || blob.type == VIRGL_RESOURCE_FD_DMABUF ||
+-          blob.type == VIRGL_RESOURCE_FD_OPAQUE);
++          blob.type == VIRGL_RESOURCE_FD_OPAQUE || blob.type == VIRGL_RESOURCE_METAL);
+ 
+    *out_fd_type = blob.type;
+-   *out_res_fd = blob.u.fd;
++   *out_res_fd = blob.type == VIRGL_RESOURCE_METAL ? -1 : blob.u.fd;
+    *out_map_info = blob.map_info;
++   *out_metal = blob.type == VIRGL_RESOURCE_METAL ? blob.metal : NULL;
+ 
+    if (blob.type == VIRGL_RESOURCE_FD_OPAQUE) {
+       assert(out_vulkan_info);
+diff --git a/src/venus/vkr_renderer.h b/src/venus/vkr_renderer.h
+index be3ae04..cf33a3b 100644
+--- a/src/venus/vkr_renderer.h
++++ b/src/venus/vkr_renderer.h
+@@ -62,7 +62,8 @@ vkr_renderer_create_resource(uint32_t ctx_id,
+                              enum virgl_resource_fd_type *out_fd_type,
+                              int *out_res_fd,
+                              uint32_t *out_map_info,
+-                             struct virgl_resource_vulkan_info *out_vulkan_info);
++                             struct virgl_resource_vulkan_info *out_vulkan_info,
++                             void **out_metal);
+ 
+ bool
+ vkr_renderer_import_resource(uint32_t ctx_id,
+diff --git a/src/virgl_context.h b/src/virgl_context.h
+index a0ff991..56f5dff 100644
+--- a/src/virgl_context.h
++++ b/src/virgl_context.h
+@@ -47,6 +47,9 @@ struct virgl_context_blob {
+    } u;
+    struct AHardwareBuffer *ahb;
+ 
++   /* for type == VIRGL_RESOURCE_METAL, a reference */
++   struct virgl_resource_metal *metal;
++
+    uint32_t map_info;
+ 
+    struct virgl_resource_vulkan_info vulkan_info;
+diff --git a/src/virgl_resource.c b/src/virgl_resource.c
+index cd2e02e..2437fa5 100644
+--- a/src/virgl_resource.c
++++ b/src/virgl_resource.c
+@@ -50,8 +50,10 @@ virgl_resource_destroy_func(void *val)
+    if (res->ahb)
+       AHardwareBuffer_release(res->ahb);
+ #endif
+-   if ((res->fd_type != VIRGL_RESOURCE_FD_INVALID) &&
+-       (res->fd_type != VIRGL_RESOURCE_OPAQUE_HANDLE))
++   if (res->fd_type == VIRGL_RESOURCE_METAL)
++      res->metal->unref(res->metal);
++   else if ((res->fd_type != VIRGL_RESOURCE_FD_INVALID) &&
++            (res->fd_type != VIRGL_RESOURCE_OPAQUE_HANDLE))
+       close(res->fd);
+ 
+    free(res);
+@@ -190,6 +192,27 @@ virgl_resource_create_from_fd(uint32_t res_id,
+    return res;
+ }
+ 
++struct virgl_resource *
++virgl_resource_create_from_metal(uint32_t res_id,
++                                 struct virgl_resource_metal *metal,
++                                 const struct iovec *iov,
++                                 int iov_count)
++{
++   struct virgl_resource *res = virgl_resource_create(res_id);
++   if (!res) {
++      metal->unref(metal);
++      return NULL;
++   }
++
++   /* takes the caller's reference */
++   res->fd_type = VIRGL_RESOURCE_METAL;
++   res->fd = -1;
++   res->metal = metal;
++   res->iov = iov;
++   res->iov_count = iov_count;
++   return res;
++}
++
+ struct virgl_resource *
+ virgl_resource_create_from_opaque_handle(struct virgl_context *ctx,
+                                          uint32_t res_id,
+@@ -292,6 +315,9 @@ virgl_resource_export_fd(struct virgl_resource *res, int *fd)
+          return VIRGL_RESOURCE_FD_INVALID;
+ 
+       return ctx->export_opaque_handle(ctx, res, fd);
++   } else if (res->fd_type == VIRGL_RESOURCE_METAL) {
++      /* no fd to hand out */
++      return VIRGL_RESOURCE_FD_INVALID;
+    } else if (res->fd_type != VIRGL_RESOURCE_FD_INVALID) {
+       *fd = os_dupfd_cloexec(res->fd);
+       return *fd >= 0 ? res->fd_type : VIRGL_RESOURCE_FD_INVALID;
+diff --git a/src/virgl_resource.h b/src/virgl_resource.h
+index 3094951..e5b3907 100644
+--- a/src/virgl_resource.h
++++ b/src/virgl_resource.h
+@@ -55,9 +55,30 @@ enum virgl_resource_fd_type {
+     */
+    VIRGL_RESOURCE_OPAQUE_HANDLE,
+ 
++   /**
++    * No fd: Metal objects, from a context that shares this process with
++    * vrend. See struct virgl_resource_metal.
++    */
++   VIRGL_RESOURCE_METAL,
++
+    VIRGL_RESOURCE_FD_INVALID = -1,
+ };
+ 
++/**
++ * For VIRGL_RESOURCE_METAL: who hands out the Metal objects behind the
++ * resource's memory. Shared by the context that made the resource and the
++ * resource itself, each holding a reference.
++ */
++struct virgl_resource_metal {
++   /* The id<MTLTexture> of the image the memory is dedicated to, retained
++    * for the caller, or NULL while there is none */
++   void *(*get_texture)(struct virgl_resource_metal *metal);
++   /* The id<MTLBuffer> over all of the memory, from offset 0, retained for
++    * the caller: for memory a linear image was copied into */
++   void *(*get_buffer)(struct virgl_resource_metal *metal);
++   void (*unref)(struct virgl_resource_metal *metal);
++};
++
+ struct virgl_resource_vulkan_info {
+    uint8_t device_uuid[16];
+    uint8_t driver_uuid[16];
+@@ -93,6 +114,9 @@ struct virgl_resource {
+    enum virgl_resource_fd_type fd_type;
+    int fd;
+ 
++   /* For fd_type==VIRGL_RESOURCE_METAL, a reference */
++   struct virgl_resource_metal *metal;
++
+    /**
+     * For fd_type==VIRGL_RESOURCE_OPAQUE_HANDLE, the id of the context
+     * which created this resource
+@@ -157,6 +181,12 @@ virgl_resource_create_from_fd(uint32_t res_id,
+                               int iov_count,
+                               const struct virgl_resource_vulkan_info *vulkan_info);
+ 
++struct virgl_resource *
++virgl_resource_create_from_metal(uint32_t res_id,
++                                 struct virgl_resource_metal *metal,
++                                 const struct iovec *iov,
++                                 int iov_count);
++
+ struct virgl_resource *
+ virgl_resource_create_from_opaque_handle(struct virgl_context *ctx,
+                                          uint32_t res_id,
+diff --git a/src/virglrenderer.c b/src/virglrenderer.c
+index 93e5308..25814e8 100644
+--- a/src/virglrenderer.c
++++ b/src/virglrenderer.c
+@@ -1383,7 +1383,12 @@ int virgl_renderer_resource_create_blob(const struct virgl_renderer_resource_cre
+    if (ret)
+       return ret;
+ 
+-   if (blob.type == VIRGL_RESOURCE_OPAQUE_HANDLE) {
++   if (blob.type == VIRGL_RESOURCE_METAL) {
++      res = virgl_resource_create_from_metal(args->res_handle, blob.metal,
++                                             args->iovecs, args->num_iovs);
++      if (!res)
++         return -ENOMEM;
++   } else if (blob.type == VIRGL_RESOURCE_OPAQUE_HANDLE) {
+       assert(!(args->blob_flags & VIRGL_RENDERER_BLOB_FLAG_USE_SHAREABLE));
+       res = virgl_resource_create_from_opaque_handle(ctx, args->res_handle, blob.u.opaque_handle);
+       if (!res)
+@@ -1466,6 +1471,7 @@ int virgl_renderer_resource_map(uint32_t res_handle, void **out_map, uint64_t *o
+          map = ctx->resource_map(ctx, res, NULL, PROT_WRITE | PROT_READ, MAP_SHARED);
+          map_size = res->map_size;
+          break;
++      case VIRGL_RESOURCE_METAL:
+       case VIRGL_RESOURCE_FD_INVALID:
+          /* Avoid a default case so that -Wswitch will tell us at compile time
+           * if a new virgl resource type is added without being handled here.
+@@ -1521,6 +1527,7 @@ int virgl_renderer_resource_map_fixed(uint32_t res_handle, void *addr)
+                                  MAP_FIXED | MAP_SHARED);
+          break;
+       case VIRGL_RESOURCE_FD_OPAQUE:
++      case VIRGL_RESOURCE_METAL:
+       case VIRGL_RESOURCE_FD_INVALID:
+          /* Avoid a default case so that -Wswitch will tell us at compile time
+           * if a new virgl resource type is added without being handled here.
+@@ -1565,6 +1572,7 @@ int virgl_renderer_resource_unmap(uint32_t res_handle)
+       case VIRGL_RESOURCE_FD_OPAQUE:
+          ret = vkr_allocator_resource_unmap(res);
+          break;
++      case VIRGL_RESOURCE_METAL:
+       case VIRGL_RESOURCE_FD_INVALID:
+          /* Avoid a default case so that -Wswitch will tell us at compile time
+           * if a new virgl resource type is added without being handled here.
+@@ -1613,6 +1621,7 @@ virgl_renderer_resource_export_blob(uint32_t res_id, uint32_t *fd_type, int *fd)
+       *fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_SHM;
+       break;
+    case VIRGL_RESOURCE_OPAQUE_HANDLE:
++   case VIRGL_RESOURCE_METAL:
+    case VIRGL_RESOURCE_FD_INVALID:
+       /* Avoid a default case so that -Wswitch will tell us at compile time if a
+        * new virgl resource type is added without being handled here.
+diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
+index 7ad8339..79f1b79 100644
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -49,6 +49,10 @@
+ #include "vrend_shader.h"
+ 
+ #include "vrend_renderer.h"
++
++#ifdef __APPLE__
++#include <CoreFoundation/CoreFoundation.h>
++#endif
+ #include "vrend_blitter.h"
+ #include "vrend_debug.h"
+ #include "vrend_winsys.h"
+@@ -8957,6 +8961,11 @@ void vrend_renderer_resource_destroy(struct vrend_resource *res)
+       glDeleteMemoryObjectsEXT(1, &res->memobj);
+    }
+ 
++#if defined(__APPLE__) && defined(HAVE_EPOXY_EGL_H)
++   if (res->metal_import)
++      virgl_egl_metal_import_destroy(egl, res->metal_import);
++#endif
++
+ #ifdef ENABLE_GBM
+    if (res->egl_image) {
+       virgl_egl_image_destroy(egl, res->egl_image);
+@@ -13612,6 +13621,50 @@ vrend_renderer_pipe_resource_set_type(struct vrend_context *ctx,
+       };
+       struct vrend_resource *gr;
+ 
++#if defined(__APPLE__) && defined(HAVE_EPOXY_EGL_H)
++      /* crate: memory of a Venus context's (vkr_metal.h): the texture of the
++       * image it was made for, or a linear image in its buffer, which is
++       * what the guest's WSI mostly hands the compositor */
++      if (res->fd_type == VIRGL_RESOURCE_METAL) {
++         if (!egl)
++            return EINVAL;
++
++         gr = vrend_resource_create(&create_args);
++         if (!gr)
++            return ENOMEM;
++
++         void *texture = res->metal->get_texture(res->metal);
++         if (texture) {
++            gr->egl_image = virgl_egl_image_from_metal_texture(egl, texture, &gr->metal_import);
++         } else if (args->plane_count == 1) {
++            void *buffer = res->metal->get_buffer(res->metal);
++            gr->egl_image = virgl_egl_image_from_metal_buffer(
++               egl, buffer, args->format, args->width, args->height, args->plane_strides[0],
++               args->plane_offsets[0], &gr->metal_import);
++            CFRelease((CFTypeRef)buffer);
++         }
++         if (!gr->egl_image) {
++            virgl_error("%s: resource %u: no Metal image to import\n", __func__, res_id);
++            FREE(gr);
++            return EINVAL;
++         }
++         gr->storage_bits |= VREND_STORAGE_EGL_IMAGE;
++
++         int ret = vrend_resource_alloc_texture(gr, gr->base.format, gr->egl_image);
++         if (ret) {
++            virgl_egl_metal_import_destroy(egl, gr->metal_import);
++            FREE(gr);
++            return ret;
++         }
++         virgl_egl_metal_import_acquire(egl, gr->gl_id);
++
++         res->pipe_resource = &gr->base;
++         vrend_ctx_resource_insert(ctx->res_hash, res->res_id,
++                                   (struct vrend_resource *)res->pipe_resource);
++         return 0;
++      }
++#endif
++
+       if (res->fd_type != VIRGL_RESOURCE_FD_DMABUF)
+          return EINVAL;
+ 
+diff --git a/src/vrend/vrend_renderer.h b/src/vrend/vrend_renderer.h
+index 8b59c2f..a655ef2 100644
+--- a/src/vrend/vrend_renderer.h
++++ b/src/vrend/vrend_renderer.h
+@@ -103,6 +103,10 @@ struct vrend_resource {
+    uint32_t num_iovs;
+    uint64_t mipmap_offsets[VR_MAX_TEXTURE_2D_LEVELS];
+    void *gbm_bo, *egl_image;
++#ifdef __APPLE__
++   /* crate: a Venus image's Metal texture this resource reads, through ANGLE */
++   struct virgl_egl_metal_import *metal_import;
++#endif
+    void *aux_plane_egl_image[VIRGL_GBM_MAX_PLANES];
+    bool gbm_direct_transfer;
+ #ifdef WIN32
+diff --git a/src/vrend/vrend_winsys_egl.c b/src/vrend/vrend_winsys_egl.c
+index c15f6b6..4d0dba3 100644
+--- a/src/vrend/vrend_winsys_egl.c
++++ b/src/vrend/vrend_winsys_egl.c
+@@ -56,6 +56,13 @@
+ #endif
+ #include "virgl_util.h"
+ 
++#ifdef __APPLE__
++#include <CoreFoundation/CoreFoundation.h>
++#include <objc/message.h>
++#include <objc/runtime.h>
++#include <vulkan/vulkan.h>
++#endif
++
+ #define EGL_KHR_SURFACELESS_CONTEXT            BIT(0)
+ #define EGL_KHR_CREATE_CONTEXT                 BIT(1)
+ #define EGL_MESA_DRM_IMAGE                     BIT(2)
+@@ -110,6 +117,18 @@ struct virgl_egl {
+ #ifdef WIN32
+    ID3D11Device *d3d11_device;
+ #endif
++#ifdef __APPLE__
++   /* ANGLE's Vulkan device, for virgl_egl_image_from_metal_texture */
++   bool metal_tried;
++   VkDevice vk_device;
++   PFN_vkCreateImage vkCreateImage;
++   PFN_vkDestroyImage vkDestroyImage;
++   PFN_vkGetImageMemoryRequirements vkGetImageMemoryRequirements;
++   PFN_vkAllocateMemory vkAllocateMemory;
++   PFN_vkFreeMemory vkFreeMemory;
++   PFN_vkBindImageMemory vkBindImageMemory;
++   void (*glAcquireTexturesANGLE)(GLuint count, const GLuint *textures, const GLenum *layouts);
++#endif
+ };
+ 
+ static bool virgl_egl_has_extension_in_string(const char *haystack, const char *needle)
+@@ -1093,3 +1112,290 @@ int virgl_egl_open_drm_fd(struct virgl_egl *egl)
+    return open(drm_path, O_RDWR | O_CLOEXEC);
+ #endif
+ }
++
++#ifdef __APPLE__
++/* From EGL_EXT_device_query, EGL_ANGLE_device_vulkan, EGL_ANGLE_vulkan_image
++ * and GL_ANGLE_vulkan_image */
++#ifndef EGL_DEVICE_EXT
++#define EGL_DEVICE_EXT 0x322C
++#endif
++#define CRATE_EGL_VULKAN_INSTANCE_ANGLE 0x34A9
++#define CRATE_EGL_VULKAN_DEVICE_ANGLE 0x34AC
++#define CRATE_EGL_VULKAN_GET_INSTANCE_PROC_ADDR 0x34D1
++#define CRATE_EGL_VULKAN_IMAGE_ANGLE 0x34D3
++#define CRATE_EGL_VULKAN_IMAGE_CREATE_INFO_HI_ANGLE 0x34D4
++#define CRATE_EGL_VULKAN_IMAGE_CREATE_INFO_LO_ANGLE 0x34D5
++#define CRATE_GL_LAYOUT_GENERAL_EXT 0x958D
++
++struct virgl_egl_metal_import {
++   void *texture;
++   VkImage image;
++   VkDeviceMemory memory;
++   EGLImageKHR egl_image;
++};
++
++static bool
++virgl_egl_metal_init(struct virgl_egl *egl)
++{
++   if (egl->metal_tried)
++      return egl->vk_device != VK_NULL_HANDLE;
++   egl->metal_tried = true;
++
++   EGLAttrib device = 0, instance = 0, vk_device = 0, gipa = 0;
++   if (!eglQueryDisplayAttribEXT(egl->egl_display, EGL_DEVICE_EXT, &device) ||
++       !eglQueryDeviceAttribEXT((EGLDeviceEXT)device, CRATE_EGL_VULKAN_INSTANCE_ANGLE, &instance) ||
++       !eglQueryDeviceAttribEXT((EGLDeviceEXT)device, CRATE_EGL_VULKAN_DEVICE_ANGLE, &vk_device) ||
++       !eglQueryDeviceAttribEXT((EGLDeviceEXT)device, CRATE_EGL_VULKAN_GET_INSTANCE_PROC_ADDR, &gipa)) {
++      virgl_error("%s: ANGLE has no Vulkan device to import Metal textures with\n", __func__);
++      return false;
++   }
++
++   PFN_vkGetInstanceProcAddr get_instance_proc = (PFN_vkGetInstanceProcAddr)gipa;
++   PFN_vkGetDeviceProcAddr get_device_proc =
++      (PFN_vkGetDeviceProcAddr)get_instance_proc((VkInstance)instance, "vkGetDeviceProcAddr");
++   VkDevice dev = (VkDevice)vk_device;
++#define GET(name) egl->name = (PFN_##name)get_device_proc(dev, #name)
++   GET(vkCreateImage);
++   GET(vkDestroyImage);
++   GET(vkGetImageMemoryRequirements);
++   GET(vkAllocateMemory);
++   GET(vkFreeMemory);
++   GET(vkBindImageMemory);
++#undef GET
++   egl->glAcquireTexturesANGLE = (void (*)(GLuint, const GLuint *, const GLenum *))
++      eglGetProcAddress("glAcquireTexturesANGLE");
++   if (!egl->vkCreateImage || !egl->vkDestroyImage || !egl->vkGetImageMemoryRequirements ||
++       !egl->vkAllocateMemory || !egl->vkFreeMemory || !egl->vkBindImageMemory ||
++       !egl->glAcquireTexturesANGLE) {
++      virgl_error("%s: ANGLE lacks what importing Metal textures needs\n", __func__);
++      return false;
++   }
++
++   egl->vk_device = dev;
++   return true;
++}
++
++/* MTLPixelFormat values of the swapchain formats a guest's WSI uses */
++static VkFormat
++virgl_egl_vk_format_of_metal(unsigned long pixel_format)
++{
++   switch (pixel_format) {
++   case 70: return VK_FORMAT_R8G8B8A8_UNORM;       /* RGBA8Unorm */
++   case 71: return VK_FORMAT_R8G8B8A8_SRGB;        /* RGBA8Unorm_sRGB */
++   case 80: return VK_FORMAT_B8G8R8A8_UNORM;       /* BGRA8Unorm */
++   case 81: return VK_FORMAT_B8G8R8A8_SRGB;        /* BGRA8Unorm_sRGB */
++   case 90: return VK_FORMAT_A2B10G10R10_UNORM_PACK32; /* RGB10A2Unorm */
++   case 94: return VK_FORMAT_A2R10G10B10_UNORM_PACK32; /* BGR10A2Unorm */
++   case 115: return VK_FORMAT_R16G16B16A16_SFLOAT; /* RGBA16Float */
++   default: return VK_FORMAT_UNDEFINED;
++   }
++}
++
++/* The runtime's own, which @autoreleasepool compiles to */
++void *objc_autoreleasePoolPush(void);
++void objc_autoreleasePoolPop(void *pool);
++
++static unsigned long
++virgl_egl_metal_get(void *object, const char *selector)
++{
++   return ((unsigned long (*)(void *, SEL))objc_msgSend)(object, sel_registerName(selector));
++}
++
++/* MTLPixelFormat for a virgl format; Metal has no X formats, and the alpha
++ * of those is left to the sampler view's swizzle as for any texture */
++static unsigned long
++virgl_egl_metal_format_of_virgl(uint32_t virgl_format)
++{
++   switch (virgl_format) {
++   case VIRGL_FORMAT_B8G8R8A8_UNORM:
++   case VIRGL_FORMAT_B8G8R8X8_UNORM:
++      return 80; /* BGRA8Unorm */
++   case VIRGL_FORMAT_B8G8R8A8_SRGB:
++   case VIRGL_FORMAT_B8G8R8X8_SRGB:
++      return 81; /* BGRA8Unorm_sRGB */
++   case VIRGL_FORMAT_R8G8B8A8_UNORM:
++   case VIRGL_FORMAT_R8G8B8X8_UNORM:
++      return 70; /* RGBA8Unorm */
++   case VIRGL_FORMAT_R8G8B8A8_SRGB:
++   case VIRGL_FORMAT_R8G8B8X8_SRGB:
++      return 71; /* RGBA8Unorm_sRGB */
++   case VIRGL_FORMAT_R10G10B10A2_UNORM:
++   case VIRGL_FORMAT_R10G10B10X2_UNORM:
++      return 90; /* RGB10A2Unorm */
++   case VIRGL_FORMAT_B10G10R10A2_UNORM:
++   case VIRGL_FORMAT_B10G10R10X2_UNORM:
++      return 94; /* BGR10A2Unorm */
++   case VIRGL_FORMAT_R16G16B16A16_FLOAT:
++   case VIRGL_FORMAT_R16G16B16X16_FLOAT:
++      return 115; /* RGBA16Float */
++   default:
++      return 0;
++   }
++}
++
++void *
++virgl_egl_image_from_metal_buffer(struct virgl_egl *egl,
++                                  void *buffer,
++                                  uint32_t virgl_format,
++                                  uint32_t width,
++                                  uint32_t height,
++                                  uint32_t stride,
++                                  uint32_t offset,
++                                  struct virgl_egl_metal_import **out_import)
++{
++   const unsigned long pixel_format = virgl_egl_metal_format_of_virgl(virgl_format);
++   if (!pixel_format) {
++      virgl_error("%s: no Metal format for virgl format %u\n", __func__, virgl_format);
++      return NULL;
++   }
++
++   void *pool = objc_autoreleasePoolPush();
++
++   /* [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:width:height:mipmapped:NO] */
++   void *descriptor =
++      ((void *(*)(void *, SEL, unsigned long, unsigned long, unsigned long, BOOL))objc_msgSend)(
++         (void *)objc_getClass("MTLTextureDescriptor"),
++         sel_registerName("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"),
++         pixel_format, width, height, NO);
++   if (!descriptor) {
++      objc_autoreleasePoolPop(pool);
++      return NULL;
++   }
++   /* the buffer's storage and cache modes, as Metal requires */
++   ((void (*)(void *, SEL, unsigned long))objc_msgSend)(
++      descriptor, sel_registerName("setResourceOptions:"),
++      virgl_egl_metal_get(buffer, "resourceOptions"));
++   /* MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget */
++   ((void (*)(void *, SEL, unsigned long))objc_msgSend)(descriptor, sel_registerName("setUsage:"),
++                                                        0x1 | 0x4);
++
++   /* [buffer newTextureWithDescriptor:offset:bytesPerRow:], ours to release */
++   void *texture =
++      ((void *(*)(void *, SEL, void *, unsigned long, unsigned long))objc_msgSend)(
++         buffer, sel_registerName("newTextureWithDescriptor:offset:bytesPerRow:"), descriptor,
++         offset, stride);
++   objc_autoreleasePoolPop(pool);
++   if (!texture) {
++      virgl_error("%s: no %ux%u texture at offset %u, stride %u\n", __func__, width, height,
++                  offset, stride);
++      return NULL;
++   }
++
++   return virgl_egl_image_from_metal_texture(egl, texture, out_import);
++}
++
++void
++virgl_egl_metal_import_destroy(struct virgl_egl *egl, struct virgl_egl_metal_import *import)
++{
++   if (!import)
++      return;
++   if (import->egl_image)
++      eglDestroyImageKHR(egl->egl_display, import->egl_image);
++   if (import->image)
++      egl->vkDestroyImage(egl->vk_device, import->image, NULL);
++   if (import->memory)
++      egl->vkFreeMemory(egl->vk_device, import->memory, NULL);
++   if (import->texture)
++      CFRelease((CFTypeRef)import->texture);
++   free(import);
++}
++
++void *
++virgl_egl_image_from_metal_texture(struct virgl_egl *egl,
++                                   void *texture,
++                                   struct virgl_egl_metal_import **out_import)
++{
++   struct virgl_egl_metal_import *import = calloc(1, sizeof(*import));
++   if (!import) {
++      CFRelease((CFTypeRef)texture);
++      return NULL;
++   }
++   import->texture = texture;
++
++   if (!virgl_egl_metal_init(egl))
++      goto fail;
++
++   const unsigned long pixel_format = virgl_egl_metal_get(texture, "pixelFormat");
++   const VkFormat format = virgl_egl_vk_format_of_metal(pixel_format);
++   if (format == VK_FORMAT_UNDEFINED) {
++      virgl_error("%s: no Vulkan format for Metal pixel format %lu\n", __func__, pixel_format);
++      goto fail;
++   }
++
++   const VkImportMetalTextureInfoEXT import_info = {
++      .sType = VK_STRUCTURE_TYPE_IMPORT_METAL_TEXTURE_INFO_EXT,
++      .plane = VK_IMAGE_ASPECT_PLANE_0_BIT,
++      .mtlTexture = texture,
++   };
++   VkImageCreateInfo image_info = {
++      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
++      .pNext = &import_info,
++      .imageType = VK_IMAGE_TYPE_2D,
++      .format = format,
++      .extent = {
++         .width = (uint32_t)virgl_egl_metal_get(texture, "width"),
++         .height = (uint32_t)virgl_egl_metal_get(texture, "height"),
++         .depth = 1,
++      },
++      .mipLevels = 1,
++      .arrayLayers = 1,
++      .samples = VK_SAMPLE_COUNT_1_BIT,
++      .tiling = VK_IMAGE_TILING_OPTIMAL,
++      .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
++               VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
++      .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
++      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
++   };
++   if (egl->vkCreateImage(egl->vk_device, &image_info, NULL, &import->image) != VK_SUCCESS) {
++      virgl_error("%s: MoltenVK can't wrap the Metal texture\n", __func__);
++      goto fail;
++   }
++
++   /* MoltenVK keeps the texture it was given; the memory is only bound */
++   VkMemoryRequirements reqs;
++   egl->vkGetImageMemoryRequirements(egl->vk_device, import->image, &reqs);
++   uint32_t type_index = 0;
++   while (type_index < 32 && !(reqs.memoryTypeBits & (1u << type_index)))
++      type_index++;
++   const VkMemoryAllocateInfo alloc_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++      .allocationSize = reqs.size,
++      .memoryTypeIndex = type_index,
++   };
++   if (egl->vkAllocateMemory(egl->vk_device, &alloc_info, NULL, &import->memory) != VK_SUCCESS ||
++       egl->vkBindImageMemory(egl->vk_device, import->image, import->memory, 0) != VK_SUCCESS) {
++      virgl_error("%s: no memory to bind the wrapped Metal texture to\n", __func__);
++      goto fail;
++   }
++
++   /* What ANGLE is told the image was made with */
++   image_info.pNext = NULL;
++   const uint64_t info_ptr = (uint64_t)(uintptr_t)&image_info;
++   const EGLint attribs[] = {
++      CRATE_EGL_VULKAN_IMAGE_CREATE_INFO_HI_ANGLE, (EGLint)(info_ptr >> 32),
++      CRATE_EGL_VULKAN_IMAGE_CREATE_INFO_LO_ANGLE, (EGLint)(info_ptr & 0xffffffff),
++      EGL_NONE,
++   };
++   import->egl_image = eglCreateImageKHR(egl->egl_display, EGL_NO_CONTEXT,
++                                         CRATE_EGL_VULKAN_IMAGE_ANGLE,
++                                         (EGLClientBuffer)&import->image, attribs);
++   if (!import->egl_image) {
++      virgl_error("%s: ANGLE can't make an EGLImage of it (0x%x)\n", __func__, eglGetError());
++      goto fail;
++   }
++
++   *out_import = import;
++   return import->egl_image;
++
++fail:
++   virgl_egl_metal_import_destroy(egl, import);
++   return NULL;
++}
++
++void
++virgl_egl_metal_import_acquire(struct virgl_egl *egl, GLuint texture)
++{
++   const GLenum layout = CRATE_GL_LAYOUT_GENERAL_EXT;
++   egl->glAcquireTexturesANGLE(1, &texture, &layout);
++}
++#endif /* __APPLE__ */
+diff --git a/src/vrend/vrend_winsys_egl.h b/src/vrend/vrend_winsys_egl.h
+index 129d16d..9b99c5a 100644
+--- a/src/vrend/vrend_winsys_egl.h
++++ b/src/vrend/vrend_winsys_egl.h
+@@ -71,6 +71,7 @@ int virgl_egl_get_fd_for_texture(struct virgl_egl *egl, uint32_t tex_id, int *fd
+ int virgl_egl_get_fd_for_texture2(struct virgl_egl *egl, uint32_t tex_id, int *fd, int *stride,
+                                   int *offset);
+ 
++
+ void *virgl_egl_image_from_dmabuf(struct virgl_egl *egl,
+                                   uint32_t width,
+                                   uint32_t height,
+@@ -103,4 +104,35 @@ EGLImageKHR virgl_egl_win32_image_from_d3d11_texture2d(struct virgl_egl *egl, ID
+ 
+ int virgl_egl_open_drm_fd(struct virgl_egl *egl);
+ 
++#ifdef __APPLE__
++struct virgl_egl_metal_import;
++
++/* crate: an EGLImage of an id<MTLTexture> made by a Vulkan driver sharing
++ * this process (Venus's frames, vkr_metal.h). MoltenVK wraps the texture in
++ * a VkImage on ANGLE's own device, and EGL_ANGLE_vulkan_image makes that an
++ * EGLImage. Takes the caller's reference to the texture. */
++void *virgl_egl_image_from_metal_texture(struct virgl_egl *egl,
++                                         void *texture,
++                                         struct virgl_egl_metal_import **out_import);
++
++/* The same for a linear image in an id<MTLBuffer>, at offset with stride
++ * bytes per row, as a texture over the buffer. Returns NULL for a format
++ * without a Metal one. Leaves the caller's reference to the buffer. */
++void *virgl_egl_image_from_metal_buffer(struct virgl_egl *egl,
++                                        void *buffer,
++                                        uint32_t virgl_format,
++                                        uint32_t width,
++                                        uint32_t height,
++                                        uint32_t stride,
++                                        uint32_t offset,
++                                        struct virgl_egl_metal_import **out_import);
++
++void virgl_egl_metal_import_destroy(struct virgl_egl *egl,
++                                    struct virgl_egl_metal_import *import);
++
++/* Hands the image to GL, after glEGLImageTargetTexture2DOES: ANGLE reads
++ * what the other driver wrote in place. */
++void virgl_egl_metal_import_acquire(struct virgl_egl *egl, GLuint texture);
++#endif
++
+ #endif

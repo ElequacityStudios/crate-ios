@@ -36,7 +36,10 @@ SRC="$DEPS/src"
 WORK="$DEPS/kk-mac-build"
 VENV="$DEPS/venv-mesa"
 DEST="${DEST:-$HOME/Repos/crate-gpu-kk}"
-STAMP="KosmicKrisp from Mesa ${MESA_COMMIT:0:12}"
+# Venus frames shared with the desktop's GL (virglrenderer-metal-share.patch)
+PATCHES=("$REPO"/Scripts/patches/kosmickrisp-metal-objects.patch)
+PATCH_HASH="$(cat "${PATCHES[@]}" | shasum | cut -c1-8)"
+STAMP="KosmicKrisp from Mesa ${MESA_COMMIT:0:12}, ${#PATCHES[@]} patches ($PATCH_HASH)"
 
 quietly() {  # a step's output only when it fails
     local log="$WORK/step.log"
@@ -78,10 +81,15 @@ done
     || quietly "$VENV/bin/python3" -m pip install --quiet mako pyyaml packaging
 
 echo "==> KosmicKrisp, Mesa ${MESA_COMMIT:0:12}"
-rm -rf "$WORK/build"
+rm -rf "$WORK/build" "$WORK/mesa"
+mkdir -p "$WORK/mesa"
+git -C "$dir" archive "$MESA_COMMIT" | tar -x -C "$WORK/mesa"
+for p in "${PATCHES[@]}"; do
+    patch --quiet -p1 -d "$WORK/mesa" < "$p"
+done
 export PATH="$VENV/bin:$LLVM/bin:$PATH"
 export PKG_CONFIG_PATH="$(brew --prefix)/lib/pkgconfig:$LLVM/lib/pkgconfig"
-quietly meson setup "$WORK/build" "$dir" --buildtype release \
+quietly meson setup "$WORK/build" "$WORK/mesa" --buildtype release \
     -Dplatforms=macos -Dvulkan-drivers=kosmickrisp -Dgallium-drivers= \
     -Dopengl=false -Dzstd=disabled -Dbuild-tests=false --prefer-static
 quietly meson compile -C "$WORK/build"

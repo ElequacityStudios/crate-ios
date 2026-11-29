@@ -1,0 +1,85 @@
+Mesa main: VK_EXT_metal_objects in KosmicKrisp, for a renderer in the same
+process that shares its objects (virglrenderer-metal-share.patch).
+
+vkExportMetalObjectsEXT gives the MTLDevice, an image plane's MTLTexture,
+and the MTLBuffer that spans a memory's heap from offset 0. Other requests
+are left nil.
+
+diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
+index dd4ad75..069961e 100644
+--- a/src/kosmickrisp/vulkan/kk_image.c
++++ b/src/kosmickrisp/vulkan/kk_image.c
+@@ -18,6 +18,7 @@
+ 
+ #include "vk_enum_defines.h"
+ #include "vk_enum_to_str.h"
++#include "vk_util.h"
+ #include "vk_format.h"
+ #include "wsi_common_private.h"
+ 
+@@ -1244,3 +1245,53 @@ kk_image_set_label(struct kk_image *image, const char *label)
+          mtl_resource_set_label(image->planes[i].mtl_handle_array, label);
+    }
+ }
++
++#ifdef VK_USE_PLATFORM_METAL_EXT
++/* The Metal objects behind Vulkan ones, for a renderer in the same process
++ * that shares them: the device, an image plane's texture and a memory's
++ * buffer. Others are left as they are, nil. */
++VKAPI_ATTR void VKAPI_CALL
++kk_ExportMetalObjectsEXT(VkDevice device,
++                         VkExportMetalObjectsInfoEXT *pMetalObjectsInfo)
++{
++   VK_FROM_HANDLE(kk_device, dev, device);
++
++   /* The structs it chains are the outputs, though pNext is const */
++   vk_foreach_struct(stype, s, (void *)pMetalObjectsInfo->pNext) {
++      switch (stype) {
++      case VK_STRUCTURE_TYPE_EXPORT_METAL_DEVICE_INFO_EXT: {
++         VkExportMetalDeviceInfoEXT *info = (VkExportMetalDeviceInfoEXT *)s;
++         info->mtlDevice = (MTLDevice_id)dev->mtl_handle;
++         break;
++      }
++      case VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT: {
++         VkExportMetalTextureInfoEXT *info = (VkExportMetalTextureInfoEXT *)s;
++         info->mtlTexture = NULL;
++         if (info->image != VK_NULL_HANDLE) {
++            VK_FROM_HANDLE(kk_image, image, info->image);
++            uint8_t plane = info->plane == VK_IMAGE_ASPECT_PLANE_1_BIT   ? 1
++                            : info->plane == VK_IMAGE_ASPECT_PLANE_2_BIT ? 2
++                                                                         : 0;
++            if (plane < image->plane_count)
++               info->mtlTexture =
++                  (MTLTexture_id)image->planes[plane].mtl_handle;
++         }
++         break;
++      }
++      case VK_STRUCTURE_TYPE_EXPORT_METAL_BUFFER_INFO_EXT: {
++         /* The buffer that spans the memory's heap, at offset 0 */
++         VkExportMetalBufferInfoEXT *info = (VkExportMetalBufferInfoEXT *)s;
++         info->mtlBuffer = NULL;
++         if (info->memory != VK_NULL_HANDLE) {
++            VK_FROM_HANDLE(kk_device_memory, mem, info->memory);
++            if (mem->bo)
++               info->mtlBuffer = (MTLBuffer_id)mem->bo->map;
++         }
++         break;
++      }
++      default:
++         break;
++      }
++   }
++}
++#endif /* VK_USE_PLATFORM_METAL_EXT */
+diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
+index a6e4a1c..d116a96 100644
+--- a/src/kosmickrisp/vulkan/kk_physical_device.c
++++ b/src/kosmickrisp/vulkan/kk_physical_device.c
+@@ -181,6 +181,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
+       .EXT_depth_clip_enable = true,
+       .EXT_extended_dynamic_state3 = true,
+       .EXT_external_memory_metal = true,
++      .EXT_metal_objects = true,
+       .EXT_external_memory_host = true,
+       .EXT_hdr_metadata = true,
+       .EXT_image_2d_view_of_3d = true,

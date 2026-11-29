@@ -213,7 +213,8 @@ the iPhone 16 are still to do.
   With it off, middle-drag and the navigation gizmo orbit (Mac harness,
   through crate's VNC).
 - **Dragging lagged until the pointer paused:** under GNOME, run Blender
-  with `MESA_VK_WSI_PRESENT_MODE=fifo`.
+  with `MESA_VK_WSI_PRESENT_MODE=fifo`. With frame sharing (phase 5) it
+  isn't needed: Blender's default mode keeps up too.
   - Blender's default present mode doesn't wait for the compositor. With
     the wl_shm path, every commit costs gnome-shell a full-window copy, and
     that kept its main thread too busy to paint while the pointer moved.
@@ -270,8 +271,46 @@ the iPhone 16 are still to do.
 - It would also mean one Metal driver in the app instead of two.
 
 ### 5. Frame sharing (VENUS.md item 9)
-- KosmicKrisp has `VK_EXT_external_memory_metal`. That may make handing
-  Venus images to the desktop's GL simpler than it would be with MoltenVK.
+Done on the Mac harness; iOS and the devices are next. Guest Venus hands
+the compositor dma-bufs, and the compositor's GL reads Venus's memory in
+place. No CPU copy.
+
+- **How:**
+  - KosmicKrisp exports the Metal objects behind the device, an image and
+    a memory (`VK_EXT_metal_objects`, kosmickrisp-metal-objects.patch).
+  - vkr offers the guest `VK_EXT_external_memory_dma_buf` and backs those
+    allocations with KosmicKrisp's Metal heaps
+    (`VK_EXT_external_memory_metal`). Their blobs are a new resource kind
+    that holds the Metal objects. The render server is threads of the same
+    process, so it hands them to vrend as a pointer
+    (virglrenderer-metal-share.patch).
+  - The guest's WSI copies each frame on the GPU into a linear buffer and
+    gives the compositor that (Mesa's prime blit: Venus has no DRM
+    modifiers here). vrend makes a linear texture over the buffer.
+    MoltenVK wraps it on ANGLE's device, and `EGL_ANGLE_vulkan_image`
+    gives GL an EGLImage of it.
+  - KosmicKrisp only: with MoltenVK as Venus's driver, the guest keeps the
+    CPU copy. `VKR_NO_METAL_SHARE=1` turns it off.
+- **Blender orbit drag under GNOME** (Mac, `BACKEND=jit`, same method as
+  phase 1):
+
+  | | CPU copy (wl_shm) | Frame sharing |
+  |---|---|---|
+  | Blender's default present mode | 0 updates/s, 290 ms | 59/s, 53 ms |
+  | FIFO | 22/s, 114 ms | 59/s, 61 ms |
+  | Blender redraws | 22/s | 60/s |
+  | gnome-shell, while dragging | 85-100% of a core | 20% |
+
+  - Xfce on Xorg did 60/s and 52 ms. crate's readback counter sees about
+    40 real frames a second in both: VNC re-sends some.
+- **Also checked:** vkcube at 60 fps with FIFO and 1,000 with mailbox,
+  fullscreen vkmark at 59, KDE Plasma on Wayland (Debian 13).
+- **No direct scanout.** Neither GNOME nor KWin put a fullscreen Venus
+  buffer on the display plane: both composite it (no
+  `SET_SCANOUT_BLOB`). crate's engine can't show a Venus blob as a
+  scanout yet, so a compositor that does (wlroots, labwc) is untested.
+- **Left:** iOS and the devices; labwc fullscreen; a Vulkan app importing
+  a shared dma-buf (offered as export only, and refused cleanly).
 
 ### 6. Release
 - CI that builds KosmicKrisp from a pinned Mesa commit, next to VENUS.md

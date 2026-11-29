@@ -50,7 +50,8 @@ PATCHES=("$REPO"/Scripts/patches/virglrenderer-angle-integer-attribs.patch
          "$REPO"/Scripts/patches/virglrenderer-null-ctx0.patch
          "$REPO"/Scripts/patches/virglrenderer-apple-keep-passed-socket.patch
          "$REPO"/Scripts/patches/virglrenderer-vulkan-driver-path.patch
-         "$REPO"/Scripts/patches/virglrenderer-image-host-import.patch)
+         "$REPO"/Scripts/patches/virglrenderer-image-host-import.patch
+         "$REPO"/Scripts/patches/virglrenderer-metal-share.patch)
 DIAGNOSTIC="${VIRGL_DIAGNOSTIC:-}"
 STAMP="libepoxy $EPOXY_VERSION, virglrenderer ${VIRGL_COMMIT:0:12} with Venus, ${#PATCHES[@]} patches${DIAGNOSTIC:+, diagnostic}"
 
