@@ -271,7 +271,8 @@ the iPhone 16 are still to do.
 - It would also mean one Metal driver in the app instead of two.
 
 ### 5. Frame sharing (VENUS.md item 9)
-Done on the Mac harness; iOS and the devices are next. Guest Venus hands
+Done on the Mac harness and the iPad; the Duo and the iPhone 16 are next.
+Guest Venus hands
 the compositor dma-bufs, and the compositor's GL reads Venus's memory in
 place. No CPU copy.
 
@@ -303,13 +304,19 @@ place. No CPU copy.
 
   - Xfce on Xorg did 60/s and 52 ms. crate's readback counter sees about
     40 real frames a second in both: VNC re-sends some.
+- **On the iPad** (Ubuntu under GNOME, orbiting by hand): Blender redraws
+  120 times a second while dragging (the display's rate; it was 22), and
+  gnome-shell takes 23-25% of a core (it took 85-100%). It feels native.
+  - iOS needs KosmicKrisp built with Mesa's Metal platform: without it,
+    Mesa leaves `vkExportMetalObjectsEXT` out though the extension is
+    listed. vkr checks for the entry point and keeps the copy without it.
 - **Also checked:** vkcube at 60 fps with FIFO and 1,000 with mailbox,
   fullscreen vkmark at 59, KDE Plasma on Wayland (Debian 13).
 - **No direct scanout.** Neither GNOME nor KWin put a fullscreen Venus
   buffer on the display plane: both composite it (no
   `SET_SCANOUT_BLOB`). crate's engine can't show a Venus blob as a
   scanout yet, so a compositor that does (wlroots, labwc) is untested.
-- **Left:** iOS and the devices; labwc fullscreen; a Vulkan app importing
+- **Left:** the Duo and the iPhone 16; labwc fullscreen; a Vulkan app importing
   a shared dma-buf (offered as export only, and refused cleanly).
 
 ### 6. Release

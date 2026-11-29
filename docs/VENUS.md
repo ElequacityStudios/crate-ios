@@ -111,8 +111,9 @@ hang costs frames instead of the guest's desktop.
    - blob map and unmap cost on hvf and jit;
    - the fixed ~3-4 ms per frame vkmark shows whatever the scene;
    - guest `vn_relax` sleeps against host wakeups.
-9. **Sharing Venus frames with the guest's OpenGL.** Done on the Mac with
-   KosmicKrisp (GPU-FEATURES.md phase 5); iOS is next.
+9. **Sharing Venus frames with the guest's OpenGL.** Done with KosmicKrisp
+   on the Mac and the iPad (GPU-FEATURES.md phase 5); the Duo and the
+   iPhone 16 are next.
    - Without it, guest Venus offers no dma-buf, so Mesa copies every frame
      on the CPU: about 250 fps for vkmark on Xfce, 32 on GNOME Wayland, and
      costliest on a phone. That's still the case on MoltenVK.
