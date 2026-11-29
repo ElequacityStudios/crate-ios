@@ -65,7 +65,15 @@ git -C "$dir" cat-file -e "$MESA_COMMIT^{commit}" 2>/dev/null \
     || git -C "$dir" fetch --quiet --depth 1 origin "$MESA_COMMIT"
 git -C "$dir" checkout --quiet --detach "$MESA_COMMIT"
 
-[ -x "$VENV/bin/python3" ] || python3 -m venv "$VENV"
+# Mesa needs Python 3.10 or later; macOS's own python3 is older.
+py=""
+for v in 3.14 3.13 3.12 3.11 3.10; do
+    py="$(command -v "python$v" || true)"
+    [ -n "$py" ] && break
+done
+[ -n "$py" ] || { echo "Mesa's build needs Python 3.10 or later" >&2; exit 1; }
+"$VENV/bin/python3" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null \
+    || { rm -rf "$VENV"; "$py" -m venv "$VENV"; }
 "$VENV/bin/python3" -c 'import mako, yaml, packaging' 2>/dev/null \
     || quietly "$VENV/bin/python3" -m pip install --quiet mako pyyaml packaging
 
