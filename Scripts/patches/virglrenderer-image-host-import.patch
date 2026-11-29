@@ -1,0 +1,234 @@
+virglrenderer main: Venus on a driver that can't bind optimally tiled images
+to imported host memory, such as Mesa's KosmicKrisp.
+
+On macOS every guest-mappable (HOST_VISIBLE) allocation is POSIX shm imported
+as host memory. KosmicKrisp gives such memory no Metal heap, so binding an
+optimally tiled image there fails; MoltenVK allows it. Venus binds
+asynchronously, so the failure went unseen, and the next copy from that image
+crashed the host process in Metal.
+
+- Ask the driver once whether optimal images can use imported host memory.
+  If not, an optimal image's memory requirements leave out the HOST_VISIBLE
+  types (after the memory type spoof, the device-local-only type remains).
+  Linear images keep them: KosmicKrisp backs linear textures with a buffer.
+- A failed image bind now stops the guest context instead of leaving an
+  image without backing.
+
+diff -ru a/src/venus/vkr_image.c b/src/venus/vkr_image.c
+--- a/src/venus/vkr_image.c	2026-11-28 17:00:37
++++ b/src/venus/vkr_image.c	2026-11-28 17:01:03
+@@ -6,6 +6,7 @@
+ #include "vkr_image.h"
+ 
+ #include "vkr_image_gen.h"
++#include "vkr_context.h"
+ #include "vkr_physical_device.h"
+ 
+ static void
+@@ -31,7 +32,9 @@
+     * situation because the app does not consider the memory external.
+     */
+ 
+-   vkr_image_create_and_add(dispatch->data, args);
++   struct vkr_image *image = vkr_image_create_and_add(dispatch->data, args);
++   if (image)
++      image->tiling = args->pCreateInfo->tiling;
+ }
+ 
+ static void
+@@ -48,11 +51,16 @@
+ {
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
++   const struct vkr_image *image = vkr_image_from_handle(args->image);
+ 
+    vn_replace_vkGetImageMemoryRequirements_args_handle(args);
+    vk->GetImageMemoryRequirements(args->device, args->image, args->pMemoryRequirements);
+    vkr_physical_device_mem_type_spoof(dev->physical_device,
+                                       &args->pMemoryRequirements->memoryTypeBits);
++   if (image)
++      vkr_physical_device_mem_type_image_filter(
++         dev->physical_device, image->tiling,
++         &args->pMemoryRequirements->memoryTypeBits);
+ }
+ 
+ static void
+@@ -62,12 +70,17 @@
+ {
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
++   const struct vkr_image *image = vkr_image_from_handle(args->pInfo->image);
+ 
+    vn_replace_vkGetImageMemoryRequirements2_args_handle(args);
+    vk->GetImageMemoryRequirements2(args->device, args->pInfo, args->pMemoryRequirements);
+    vkr_physical_device_mem_type_spoof(
+       dev->physical_device,
+       &args->pMemoryRequirements->memoryRequirements.memoryTypeBits);
++   if (image)
++      vkr_physical_device_mem_type_image_filter(
++         dev->physical_device, image->tiling,
++         &args->pMemoryRequirements->memoryRequirements.memoryTypeBits);
+ }
+ 
+ static void
+@@ -98,8 +111,21 @@
+                                          args->pSparseMemoryRequirements);
+ }
+ 
++/* crate: Venus binds images asynchronously, so the guest has already been
++ * told the bind succeeded. An image whose bind failed has no backing, and
++ * the next command that uses it can crash the driver, and with it the whole
++ * host process (KosmicKrisp's copies dereference the missing texture). Stop
++ * this guest context instead: the app sees its device lost.
++ */
+ static void
+-vkr_dispatch_vkBindImageMemory(UNUSED struct vn_dispatch_context *dispatch,
++vkr_image_bind_failed(struct vn_dispatch_context *dispatch, VkResult result)
++{
++   vkr_log("binding image memory failed (%d): stopping the context", result);
++   vkr_context_set_fatal(dispatch->data);
++}
++
++static void
++vkr_dispatch_vkBindImageMemory(struct vn_dispatch_context *dispatch,
+                                struct vn_command_vkBindImageMemory *args)
+ {
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+@@ -108,10 +134,12 @@
+    vn_replace_vkBindImageMemory_args_handle(args);
+    args->ret =
+       vk->BindImageMemory(args->device, args->image, args->memory, args->memoryOffset);
++   if (args->ret != VK_SUCCESS)
++      vkr_image_bind_failed(dispatch, args->ret);
+ }
+ 
+ static void
+-vkr_dispatch_vkBindImageMemory2(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkBindImageMemory2(struct vn_dispatch_context *dispatch,
+                                 struct vn_command_vkBindImageMemory2 *args)
+ {
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+@@ -119,6 +147,8 @@
+ 
+    vn_replace_vkBindImageMemory2_args_handle(args);
+    args->ret = vk->BindImageMemory2(args->device, args->bindInfoCount, args->pBindInfos);
++   if (args->ret != VK_SUCCESS)
++      vkr_image_bind_failed(dispatch, args->ret);
+ }
+ 
+ static void
+@@ -229,6 +259,9 @@
+                                         args->pMemoryRequirements);
+    vkr_physical_device_mem_type_spoof(
+       dev->physical_device,
++      &args->pMemoryRequirements->memoryRequirements.memoryTypeBits);
++   vkr_physical_device_mem_type_image_filter(
++      dev->physical_device, args->pInfo->pCreateInfo->tiling,
+       &args->pMemoryRequirements->memoryRequirements.memoryTypeBits);
+ }
+ 
+diff -ru a/src/venus/vkr_image.h b/src/venus/vkr_image.h
+--- a/src/venus/vkr_image.h	2026-11-28 17:00:37
++++ b/src/venus/vkr_image.h	2026-11-28 17:00:37
+@@ -10,6 +10,8 @@
+ 
+ struct vkr_image {
+    struct vkr_object base;
++   /* crate: for vkr_physical_device_mem_type_image_filter */
++   VkImageTiling tiling;
+ };
+ VKR_DEFINE_OBJECT_CAST(image, VK_OBJECT_TYPE_IMAGE, VkImage)
+ 
+diff -ru a/src/venus/vkr_physical_device.c b/src/venus/vkr_physical_device.c
+--- a/src/venus/vkr_physical_device.c	2026-11-28 17:00:36
++++ b/src/venus/vkr_physical_device.c	2026-11-28 17:00:37
+@@ -197,6 +197,42 @@
+       }
+    }
+ 
++   /* crate: ask the driver whether an optimally tiled image can be bound to
++    * imported host memory, which every guest-mappable allocation is under
++    * use_host_memory_import. MoltenVK says yes; KosmicKrisp says no, and its
++    * bind then fails, which Venus's asynchronous bind never reports.
++    */
++   if (physical_dev->use_host_memory_import) {
++      const VkPhysicalDeviceExternalImageFormatInfo ext_info = {
++         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
++         .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
++      };
++      const VkPhysicalDeviceImageFormatInfo2 info = {
++         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
++         .pNext = &ext_info,
++         .format = VK_FORMAT_R8G8B8A8_UNORM,
++         .type = VK_IMAGE_TYPE_2D,
++         .tiling = VK_IMAGE_TILING_OPTIMAL,
++         .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
++                  VK_IMAGE_USAGE_TRANSFER_DST_BIT,
++      };
++      VkExternalImageFormatProperties ext_props = {
++         .sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
++      };
++      VkImageFormatProperties2 props = {
++         .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
++         .pNext = &ext_props,
++      };
++      const VkResult result = vk->GetPhysicalDeviceImageFormatProperties2(
++         handle, &info, &props);
++      physical_dev->no_optimal_image_host_import =
++         result != VK_SUCCESS ||
++         !(ext_props.externalMemoryProperties.externalMemoryFeatures &
++           VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT);
++      if (physical_dev->no_optimal_image_host_import)
++         vkr_log("optimally tiled images stay off imported host memory");
++   }
++
+    /* VKR_HEAP_MEMORY_PERCENT controls the Vulkan memory heap capacity exposed to the
+     * driver side. To be noted, it doesn't enforce the maximium device memory alloc,
+     * but serves as a hint to steer the system and app default behavior. To actually
+diff -ru a/src/venus/vkr_physical_device.h b/src/venus/vkr_physical_device.h
+--- a/src/venus/vkr_physical_device.h	2026-11-28 17:00:36
++++ b/src/venus/vkr_physical_device.h	2026-11-28 17:00:37
+@@ -35,6 +35,11 @@
+     */
+    bool use_host_memory_import;
+    VkDeviceSize min_imported_host_pointer_alignment;
++   /* crate: the driver can't bind an optimally tiled image to imported host
++    * memory (Mesa's KosmicKrisp: that memory has no Metal heap), so such
++    * images must not be offered the memory types that are imported
++    */
++   bool no_optimal_image_host_import;
+ 
+    VkPhysicalDeviceMemoryProperties memory_properties;
+    bool mem_type_spoof;
+@@ -64,6 +69,31 @@
+ {
+    if (physical_dev->mem_type_spoof)
+       *mem_type_bits = (*mem_type_bits << 1) | 1u;
++}
++
++/* crate: after the spoof, keep an optimally tiled image off the memory types
++ * that are backed by imported host memory when the driver can't bind it
++ * there. Every HOST_VISIBLE type is, under use_host_memory_import. Never
++ * leaves no type at all.
++ */
++static inline void
++vkr_physical_device_mem_type_image_filter(const struct vkr_physical_device *physical_dev,
++                                          VkImageTiling tiling,
++                                          uint32_t *mem_type_bits)
++{
++   if (!physical_dev->use_host_memory_import ||
++       !physical_dev->no_optimal_image_host_import ||
++       tiling == VK_IMAGE_TILING_LINEAR)
++      return;
++
++   uint32_t bits = *mem_type_bits;
++   const VkPhysicalDeviceMemoryProperties *p = &physical_dev->memory_properties;
++   for (uint32_t i = 0; i < p->memoryTypeCount; i++) {
++      if (p->memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
++         bits &= ~(1u << i);
++   }
++   if (bits)
++      *mem_type_bits = bits;
+ }
+ 
+ #endif /* VKR_PHYSICAL_DEVICE_H */
