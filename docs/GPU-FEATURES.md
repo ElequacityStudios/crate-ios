@@ -76,18 +76,18 @@ into MoltenVK's draw path.
 
 ## Phases
 
-**Where they stand (2026-11-29):** 0 and 5 are done, and 1 is done but for
-the iPhone 16. The owner's call: release what works first (phase 6), then
-come back for 2, 3 and 4, in that order.
+**Where they stand (2026-11-29):** 0, 1 and 5 are done, on the Mac, the
+iPad, the Duo and the iPhone 16. The owner's call: release what works first
+(phase 6), then come back for 2, 3 and 4, in that order.
 
 | Phase | Status |
 |---|---|
 | 0. Mac harness | Done |
-| 1. KosmicKrisp on iOS | iPad and Duo pass; the iPhone 16 is left |
+| 1. KosmicKrisp on iOS | Done: the iPad, the Duo and the iPhone 16 pass |
 | 2. Transform feedback | After the release. First check whether Mesa main has finished it |
 | 3. Desktop OpenGL through Zink | After the release; needs 2 |
 | 4. ANGLE on KosmicKrisp | After the release; optional |
-| 5. Frame sharing | Done on the Mac, iPad and Duo; the iPhone 16 is left |
+| 5. Frame sharing | Done on the Mac, the iPad, the Duo and the iPhone 16 |
 | 6. Release | Next |
 
 Loose ends kept for later:
@@ -179,8 +179,9 @@ Loose ends kept for later:
   limit, next to the 8 GiB Venus window.
 - **Gate:** levels 0-3 and Blender on the Duo, the iPad and the iPhone 16.
 
-**Phase 1 so far (2026-11-29): the iPad Pro (M4, iOS 27.1).** The Duo and
-the iPhone 16 are still to do.
+**Phase 1 (2026-11-29): the iPad Pro (M4, iOS 27.1) first, then the Duo
+(A20 Pro, iOS 27.3) and the iPhone 16 (A18, iOS 27.2.1).** Blender runs on
+the GPU from its icon on all three.
 - **What's done:**
   - KosmicKrisp builds for iOS (`Scripts/build-kk.sh`): no LLVM, since
     Mesa's build-time compilers come from the Mac build.
@@ -292,7 +293,7 @@ the iPhone 16 are still to do.
 - It would also mean one Metal driver in the app instead of two.
 
 ### 5. Frame sharing (VENUS.md item 9)
-Done on the Mac harness and the iPad; the Duo and the iPhone 16 are next.
+Done on the Mac harness, the iPad, the Duo and the iPhone 16.
 Guest Venus hands
 the compositor dma-bufs, and the compositor's GL reads Venus's memory in
 place. No CPU copy.
@@ -337,8 +338,10 @@ place. No CPU copy.
   buffer on the display plane: both composite it (no
   `SET_SCANOUT_BLOB`). crate's engine can't show a Venus blob as a
   scanout yet, so a compositor that does (wlroots, labwc) is untested.
-- **Left:** the Duo and the iPhone 16; labwc fullscreen; a Vulkan app importing
-  a shared dma-buf (offered as export only, and refused cleanly).
+- **On the Duo and the iPhone 16:** Blender orbits smoothly from its icon,
+  and vkcube's frames all arrive as dma-bufs (none through wl_shm).
+- **Left:** labwc fullscreen; a Vulkan app importing a shared dma-buf
+  (offered as export only, and refused cleanly).
 
 ### 6. Release
 Venus itself isn't released yet: the app's `main` is 0.1.5 with virgl only,
@@ -349,6 +352,15 @@ frame sharing together, with VENUS.md's "Before shipping" list.
 - THIRD_PARTY_NOTICES: Mesa is MIT.
 - CTS on the devices.
 - The MoltenVK fallback setting.
+- **The other catalog images,** on one device the owner picks: Debian 13
+  and Arch, each with KDE and with Xfce. Known traps:
+  - Debian 13's Mesa 25.0.7 has no swapchains through Venus, and the
+    debian-kde greeter came up solid magenta in Venus mode (fine with
+    virgl alone).
+  - Arch splits the Venus driver into `vulkan-virtio`, which the images
+    don't install.
+  - So a guest without Mesa 26.2 needs the app to fall back to virgl, or
+    the image needs a newer Mesa.
 - **Memory, measured on the iPad:** KosmicKrisp costs the same as MoltenVK.
   vkcube adds about 260 MiB over the idle desktop on either, and a
   SuperTuxKart race about 860 MiB, within run-to-run noise. Blender in
