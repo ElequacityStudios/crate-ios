@@ -76,6 +76,27 @@ into MoltenVK's draw path.
 
 ## Phases
 
+**Where they stand (2026-11-29):** 0 and 5 are done, and 1 is done but for
+the iPhone 16. The owner's call: release what works first (phase 6), then
+come back for 2, 3 and 4, in that order.
+
+| Phase | Status |
+|---|---|
+| 0. Mac harness | Done |
+| 1. KosmicKrisp on iOS | iPad and Duo pass; the iPhone 16 is left |
+| 2. Transform feedback | After the release. First check whether Mesa main has finished it |
+| 3. Desktop OpenGL through Zink | After the release; needs 2 |
+| 4. ANGLE on KosmicKrisp | After the release; optional |
+| 5. Frame sharing | Done on the Mac, iPad and Duo; the iPhone 16 is left |
+| 6. Release | Next |
+
+Loose ends kept for later:
+- a fullscreen Venus app under labwc (the engine can't scan out a Venus blob);
+- relative mouse mode, for Blender's Continuous Grab;
+- GNOME stops drawing after `pkill vkcube` once (not reproduced since);
+- the Duo's 6 GiB limit: a 4 GiB guest was killed while apt filled its
+  cache, and Blender adds about 2.3 GiB at its peak.
+
 ### 0. On the Mac harness first (days, no device)
 - Build KosmicKrisp from Mesa main for macOS.
 - Make the harness's virglrenderer load it instead of MoltenVK for Venus.
@@ -320,11 +341,19 @@ place. No CPU copy.
   a shared dma-buf (offered as export only, and refused cleanly).
 
 ### 6. Release
+Venus itself isn't released yet: the app's `main` is 0.1.5 with virgl only,
+and the engine's `main` is v0.1.1. So this ships Venus, KosmicKrisp and
+frame sharing together, with VENUS.md's "Before shipping" list.
 - CI that builds KosmicKrisp from a pinned Mesa commit, next to VENUS.md
   item 6.
 - THIRD_PARTY_NOTICES: Mesa is MIT.
 - CTS on the devices.
 - The MoltenVK fallback setting.
+- **Memory, measured on the iPad:** KosmicKrisp costs the same as MoltenVK.
+  vkcube adds about 260 MiB over the idle desktop on either, and a
+  SuperTuxKart race about 860 MiB, within run-to-run noise. Blender in
+  Material Preview adds 1.7-1.8 GiB (2.3 at its peak); it has no MoltenVK
+  number, since it can't run there.
 
 ## Risks
 
