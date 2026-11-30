@@ -361,6 +361,15 @@ frame sharing together, with VENUS.md's "Before shipping" list.
     don't install.
   - So a guest without Mesa 26.2 needs the app to fall back to virgl, or
     the image needs a newer Mesa.
+- **Debian runs without Venus (owner, 2026-11-29).** Measured on the iPad:
+  stock Debian 13 KDE draws its desktop fine with Venus on, but its Venus
+  device has no swapchain, so a windowed Vulkan app picks it and fails
+  (vkcube), where with virgl alone it would fall back to llvmpipe.
+  - Add a "no Venus" flag: a catalog field the images set for Debian, kept
+    per VM at install. VMs already installed from `debian-kde` or
+    `debian-xfce` (the machine keeps its `imageID`) get it too.
+  - Debian gets Venus back once Debian 13 can get Mesa 26.2 normally
+    (backports has 26.1.6 today; only sid has 26.2).
 - **Memory, measured on the iPad:** KosmicKrisp costs the same as MoltenVK.
   vkcube adds about 260 MiB over the idle desktop on either, and a
   SuperTuxKart race about 860 MiB, within run-to-run noise. Blender in
