@@ -217,7 +217,7 @@ pinned to a release and checked against its SHA-256:
 
     ./Scripts/fetch-frameworks.sh  # idevice, libslirp and GLib, the GPU stack
     ./Scripts/fetch-stikjit.sh     # StikJIT 2.0.1
-    ./Scripts/fetch-crate.sh       # crate v0.1.1
+    ./Scripts/fetch-crate.sh       # crate v0.2.0
     xcodegen generate
     open Crate.xcodeproj
 

@@ -16,8 +16,8 @@
 # hash, to try a build before it's released.
 set -euo pipefail
 
-VERSION=v0.1.1
-SHA256=52fab3b7729feb4937566b9e4874cbf31e437626c46bb09295b56a1d0c9ea6ad
+VERSION=v0.2.0
+SHA256=b6dcd06a87a63de3d16eb6d0f02e70140e0ea26c16b7b19e8f6852fde514c519
 SHA256="${CRATE_SHA256:-$SHA256}"
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
