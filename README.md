@@ -107,6 +107,10 @@ with iOS 27.1.
       <img src="docs/media/monitor.png" alt="Ubuntu's GNOME desktop filling an external monitor, with an iPhone Duo below it showing crate's trackpad"><br>
       <sub>An external monitor as the VM's screen: Ubuntu fills the monitor, and the iPhone Duo becomes its trackpad.</sub>
     </td>
+    <td align="center" width="33%">
+      <img src="docs/media/blender.png" alt="Blender's default scene in Ubuntu's GNOME desktop on an iPad Pro, with the cube selected in its viewport"><br>
+      <sub>Blender on Vulkan in Ubuntu: its viewport draws on the iPad's GPU, through Venus on KosmicKrisp (<a href="https://oneamendez.github.io/crate/guides/blender/">installing Blender</a>).</sub>
+    </td>
   </tr>
 </table>
 
