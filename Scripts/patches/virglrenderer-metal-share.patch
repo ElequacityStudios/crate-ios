@@ -24,6 +24,14 @@ vkExportMetalObjectsEXT out though the extension is listed.
 VKR_NO_METAL_SHARE=1 turns sharing off. Nothing on the host imports such
 memory back into Venus, so the guest's dma-buf is offered as export only.
 
+Shared memory can't be mapped, so a buffer or image the guest makes for
+dma-buf export is offered no host-visible memory type, and exporting such a
+type fails at allocation. Mesa's prime blit wants memory that isn't
+DEVICE_LOCAL when it thinks the display server is on another GPU, which on
+X11 it always does here: its same-GPU check knows only PCI, and the guest's
+virtio-gpu is on the platform bus. That memory's resource was never made,
+and Xorg's import of it stopped Xorg's GL context for good.
+
 diff --git a/server/render_context.c b/server/render_context.c
 index b44b5b5..fa6ea36 100644
 --- a/server/render_context.c
@@ -147,7 +155,7 @@ index 841b19c..de88e91 100644
        proxy_log("invalid reply for blob %" PRIu64, blob_id);
        return -1;
 diff --git a/src/venus/vkr_buffer.c b/src/venus/vkr_buffer.c
-index bba1f6a..478d1e0 100644
+index bba1f6a..5e9117b 100644
 --- a/src/venus/vkr_buffer.c
 +++ b/src/venus/vkr_buffer.c
 @@ -5,6 +5,8 @@
@@ -159,12 +167,14 @@ index bba1f6a..478d1e0 100644
  #include "vkr_buffer_gen.h"
  #include "vkr_physical_device.h"
  
-@@ -37,6 +39,16 @@ vkr_dispatch_vkCreateBuffer(struct vn_dispatch_context *dispatch,
+@@ -37,7 +39,20 @@ vkr_dispatch_vkCreateBuffer(struct vn_dispatch_context *dispatch,
      * vkr_physical_device_init_memory_properties as well.
      */
  
+-   vkr_buffer_create_and_add(dispatch->data, args);
 +   /* crate: the guest's dma-buf is the driver's Metal heap */
 +   struct vkr_device *dev = vkr_device_from_handle(args->device);
++   const bool guest_exports = vkr_metal_guest_exports(args->pCreateInfo->pNext);
 +   if (dev->physical_device->use_metal_share) {
 +      VkExternalMemoryBufferCreateInfo *ext_info =
 +         (VkExternalMemoryBufferCreateInfo *)vkr_find_struct(
@@ -173,8 +183,67 @@ index bba1f6a..478d1e0 100644
 +         ext_info->handleTypes = vkr_metal_host_handle_types(ext_info->handleTypes);
 +   }
 +
-    vkr_buffer_create_and_add(dispatch->data, args);
++   struct vkr_buffer *buffer = vkr_buffer_create_and_add(dispatch->data, args);
++   if (buffer)
++      buffer->guest_exports = guest_exports;
  }
+ 
+ static void
+@@ -55,10 +70,15 @@ vkr_dispatch_vkGetBufferMemoryRequirements(
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++   const struct vkr_buffer *buffer = vkr_buffer_from_handle(args->buffer);
++
+    vn_replace_vkGetBufferMemoryRequirements_args_handle(args);
+    vk->GetBufferMemoryRequirements(args->device, args->buffer, args->pMemoryRequirements);
+    vkr_physical_device_mem_type_spoof(dev->physical_device,
+                                       &args->pMemoryRequirements->memoryTypeBits);
++   vkr_physical_device_mem_type_export_filter(dev->physical_device,
++                                              buffer && buffer->guest_exports,
++                                              &args->pMemoryRequirements->memoryTypeBits);
+ }
+ 
+ static void
+@@ -69,11 +89,16 @@ vkr_dispatch_vkGetBufferMemoryRequirements2(
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++   const struct vkr_buffer *buffer = vkr_buffer_from_handle(args->pInfo->buffer);
++
+    vn_replace_vkGetBufferMemoryRequirements2_args_handle(args);
+    vk->GetBufferMemoryRequirements2(args->device, args->pInfo, args->pMemoryRequirements);
+    vkr_physical_device_mem_type_spoof(
+       dev->physical_device,
+       &args->pMemoryRequirements->memoryRequirements.memoryTypeBits);
++   vkr_physical_device_mem_type_export_filter(
++      dev->physical_device, buffer && buffer->guest_exports,
++      &args->pMemoryRequirements->memoryRequirements.memoryTypeBits);
+ }
+ 
+ static void
+@@ -150,6 +175,9 @@ vkr_dispatch_vkGetDeviceBufferMemoryRequirements(
+    vkr_physical_device_mem_type_spoof(
+       dev->physical_device,
+       &args->pMemoryRequirements->memoryRequirements.memoryTypeBits);
++   vkr_physical_device_mem_type_export_filter(
++      dev->physical_device, vkr_metal_guest_exports(args->pInfo->pCreateInfo->pNext),
++      &args->pMemoryRequirements->memoryRequirements.memoryTypeBits);
+ }
+ 
+ void
+diff --git a/src/venus/vkr_buffer.h b/src/venus/vkr_buffer.h
+index d1575b5..9e7d508 100644
+--- a/src/venus/vkr_buffer.h
++++ b/src/venus/vkr_buffer.h
+@@ -10,6 +10,8 @@
+ 
+ struct vkr_buffer {
+    struct vkr_object base;
++   /* crate: for vkr_physical_device_mem_type_export_filter */
++   bool guest_exports;
+ };
+ VKR_DEFINE_OBJECT_CAST(buffer, VK_OBJECT_TYPE_BUFFER, VkBuffer)
  
 diff --git a/src/venus/vkr_context.c b/src/venus/vkr_context.c
 index 03b46bc..ec06a77 100644
@@ -260,7 +329,7 @@ index 28ceefe..da06802 100644
  VKR_DEFINE_OBJECT_CAST(device, VK_OBJECT_TYPE_DEVICE, VkDevice)
  
 diff --git a/src/venus/vkr_device_memory.c b/src/venus/vkr_device_memory.c
-index 7345b25..fb93915 100644
+index 7345b25..9af4461 100644
 --- a/src/venus/vkr_device_memory.c
 +++ b/src/venus/vkr_device_memory.c
 @@ -5,6 +5,8 @@
@@ -272,7 +341,7 @@ index 7345b25..fb93915 100644
  #include <math.h>
  #include <sys/mman.h>
  #include <sys/stat.h>
-@@ -529,6 +531,20 @@ vkr_fix_export_info(struct vkr_device *dev,
+@@ -529,6 +531,32 @@ vkr_fix_export_info(struct vkr_device *dev,
     if (physical_dev->gbm_device)
        return vkr_fix_alloc_info_with_gbm_import(dev, alloc_info, local_info);
  
@@ -280,6 +349,18 @@ index 7345b25..fb93915 100644
 +    * the texture of the image the memory is dedicated to */
 +   if ((export_info->handleTypes & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) &&
 +       physical_dev->use_metal_share) {
++      /* It can't be mapped. Refuse a host-visible type here, where the guest
++       * sees the error, rather than leave the guest a dma-buf whose resource
++       * is never made: whatever imports that loses its context. The
++       * requirements of what the guest makes for export leave these types
++       * out (vkr_physical_device_mem_type_export_filter). */
++      if (physical_dev->memory_properties.memoryTypes[alloc_info->memoryTypeIndex]
++             .propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
++         vkr_log("dma-buf export of host-visible memory refused: it would be shared "
++                 "as Metal objects, which can't be mapped");
++         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++      }
++
 +      local_info->export = (VkExportMemoryAllocateInfo){
 +         .sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
 +         .pNext = alloc_info->pNext,
@@ -293,7 +374,7 @@ index 7345b25..fb93915 100644
     if ((export_info->handleTypes & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) &&
         physical_dev->is_dma_buf_fd_export_supported) {
        local_info->export = (VkExportMemoryAllocateInfo){
-@@ -708,6 +724,17 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+@@ -708,6 +736,17 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
     mem->shm = blob_info.shm;
     mem->allocation_size = alloc_info->allocationSize;
     mem->memory_type_index = alloc_info->memoryTypeIndex;
@@ -311,7 +392,7 @@ index 7345b25..fb93915 100644
  }
  
  static void
-@@ -862,6 +889,8 @@ vkr_device_memory_release(struct vkr_device_memory *mem)
+@@ -862,6 +901,8 @@ vkr_device_memory_release(struct vkr_device_memory *mem)
        vkr_gbm_bo_destroy(mem->gbm_bo);
     if (mem->udmabuf_fd >= 0)
        close(mem->udmabuf_fd);
@@ -320,7 +401,7 @@ index 7345b25..fb93915 100644
  }
  
  bool
-@@ -895,6 +924,21 @@ vkr_device_memory_export_blob(struct vkr_device_memory *mem,
+@@ -895,6 +936,21 @@ vkr_device_memory_export_blob(struct vkr_device_memory *mem,
                                        : VIRGL_RENDERER_MAP_CACHE_WC;
     }
  
@@ -358,7 +439,7 @@ index 39ac8fb..2fe021b 100644
  VKR_DEFINE_OBJECT_CAST(device_memory, VK_OBJECT_TYPE_DEVICE_MEMORY, VkDeviceMemory)
  
 diff --git a/src/venus/vkr_image.c b/src/venus/vkr_image.c
-index df4bf74..1bb5f31 100644
+index df4bf74..4b023bb 100644
 --- a/src/venus/vkr_image.c
 +++ b/src/venus/vkr_image.c
 @@ -5,6 +5,9 @@
@@ -371,12 +452,13 @@ index df4bf74..1bb5f31 100644
  #include "vkr_image_gen.h"
  #include "vkr_context.h"
  #include "vkr_physical_device.h"
-@@ -32,6 +35,16 @@ vkr_dispatch_vkCreateImage(struct vn_dispatch_context *dispatch,
+@@ -32,9 +35,22 @@ vkr_dispatch_vkCreateImage(struct vn_dispatch_context *dispatch,
      * situation because the app does not consider the memory external.
      */
  
 +   /* crate: the guest's dma-buf is the driver's Metal heap */
 +   struct vkr_device *dev = vkr_device_from_handle(args->device);
++   const bool guest_exports = vkr_metal_guest_exports(args->pCreateInfo->pNext);
 +   if (dev->physical_device->use_metal_share) {
 +      VkExternalMemoryImageCreateInfo *ext_info =
 +         (VkExternalMemoryImageCreateInfo *)vkr_find_struct(
@@ -386,9 +468,47 @@ index df4bf74..1bb5f31 100644
 +   }
 +
     struct vkr_image *image = vkr_image_create_and_add(dispatch->data, args);
-    if (image)
+-   if (image)
++   if (image) {
        image->tiling = args->pCreateInfo->tiling;
-@@ -133,11 +146,15 @@ vkr_dispatch_vkBindImageMemory(struct vn_dispatch_context *dispatch,
++      image->guest_exports = guest_exports;
++   }
+ }
+ 
+ static void
+@@ -58,10 +74,14 @@ vkr_dispatch_vkGetImageMemoryRequirements(
+    vk->GetImageMemoryRequirements(args->device, args->image, args->pMemoryRequirements);
+    vkr_physical_device_mem_type_spoof(dev->physical_device,
+                                       &args->pMemoryRequirements->memoryTypeBits);
+-   if (image)
++   if (image) {
+       vkr_physical_device_mem_type_image_filter(
+          dev->physical_device, image->tiling,
+          &args->pMemoryRequirements->memoryTypeBits);
++      vkr_physical_device_mem_type_export_filter(
++         dev->physical_device, image->guest_exports,
++         &args->pMemoryRequirements->memoryTypeBits);
++   }
+ }
+ 
+ static void
+@@ -79,10 +99,14 @@ vkr_dispatch_vkGetImageMemoryRequirements2(
+    vkr_physical_device_mem_type_spoof(
+       dev->physical_device,
+       &args->pMemoryRequirements->memoryRequirements.memoryTypeBits);
+-   if (image)
++   if (image) {
+       vkr_physical_device_mem_type_image_filter(
+          dev->physical_device, image->tiling,
+          &args->pMemoryRequirements->memoryRequirements.memoryTypeBits);
++      vkr_physical_device_mem_type_export_filter(
++         dev->physical_device, image->guest_exports,
++         &args->pMemoryRequirements->memoryRequirements.memoryTypeBits);
++   }
+ }
+ 
+ static void
+@@ -133,11 +157,15 @@ vkr_dispatch_vkBindImageMemory(struct vn_dispatch_context *dispatch,
     struct vkr_device *dev = vkr_device_from_handle(args->device);
     struct vn_device_proc_table *vk = &dev->proc_table;
  
@@ -404,7 +524,7 @@ index df4bf74..1bb5f31 100644
  }
  
  static void
-@@ -147,10 +164,23 @@ vkr_dispatch_vkBindImageMemory2(struct vn_dispatch_context *dispatch,
+@@ -147,10 +175,23 @@ vkr_dispatch_vkBindImageMemory2(struct vn_dispatch_context *dispatch,
     struct vkr_device *dev = vkr_device_from_handle(args->device);
     struct vn_device_proc_table *vk = &dev->proc_table;
  
@@ -429,6 +549,29 @@ index df4bf74..1bb5f31 100644
  }
  
  static void
+@@ -265,6 +306,9 @@ vkr_dispatch_vkGetDeviceImageMemoryRequirements(
+    vkr_physical_device_mem_type_image_filter(
+       dev->physical_device, args->pInfo->pCreateInfo->tiling,
+       &args->pMemoryRequirements->memoryRequirements.memoryTypeBits);
++   vkr_physical_device_mem_type_export_filter(
++      dev->physical_device, vkr_metal_guest_exports(args->pInfo->pCreateInfo->pNext),
++      &args->pMemoryRequirements->memoryRequirements.memoryTypeBits);
+ }
+ 
+ static void
+diff --git a/src/venus/vkr_image.h b/src/venus/vkr_image.h
+index 3223670..7fc1d52 100644
+--- a/src/venus/vkr_image.h
++++ b/src/venus/vkr_image.h
+@@ -12,6 +12,8 @@ struct vkr_image {
+    struct vkr_object base;
+    /* crate: for vkr_physical_device_mem_type_image_filter */
+    VkImageTiling tiling;
++   /* crate: for vkr_physical_device_mem_type_export_filter */
++   bool guest_exports;
+ };
+ VKR_DEFINE_OBJECT_CAST(image, VK_OBJECT_TYPE_IMAGE, VkImage)
+ 
 diff --git a/src/venus/vkr_metal.c b/src/venus/vkr_metal.c
 new file mode 100644
 index 0000000..fb427a3
@@ -625,10 +768,10 @@ index 0000000..fb427a3
 +}
 diff --git a/src/venus/vkr_metal.h b/src/venus/vkr_metal.h
 new file mode 100644
-index 0000000..aa650b7
+index 0000000..60d3148
 --- /dev/null
 +++ b/src/venus/vkr_metal.h
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,75 @@
 +/*
 + * Copyright 2026 crate's authors
 + * SPDX-License-Identifier: MIT
@@ -659,6 +802,20 @@ index 0000000..aa650b7
 + * turns it off. */
 +bool
 +vkr_metal_share_available(struct vkr_physical_device *physical_dev);
++
++/* Whether the guest makes a buffer or image, given its create info's pNext,
++ * for dma-buf export, which here becomes a Metal share */
++static inline bool
++vkr_metal_guest_exports(const void *create_info_pnext)
++{
++   const VkExternalMemoryBufferCreateInfo *buffer_ext =
++      vkr_find_struct(create_info_pnext, VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO);
++   const VkExternalMemoryImageCreateInfo *image_ext =
++      vkr_find_struct(create_info_pnext, VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO);
++   const VkExternalMemoryHandleTypeFlags types =
++      (buffer_ext ? buffer_ext->handleTypes : 0) | (image_ext ? image_ext->handleTypes : 0);
++   return types & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
++}
 +
 +/* The guest's dma-buf handle type as the driver's Metal heap type */
 +VkExternalMemoryHandleTypeFlags
@@ -805,7 +962,7 @@ index fd3d036..a082719 100644
  
  static void
 diff --git a/src/venus/vkr_physical_device.h b/src/venus/vkr_physical_device.h
-index 092d5a8..965c672 100644
+index 092d5a8..3bf1eb3 100644
 --- a/src/venus/vkr_physical_device.h
 +++ b/src/venus/vkr_physical_device.h
 @@ -30,6 +30,14 @@ struct vkr_physical_device {
@@ -823,6 +980,38 @@ index 092d5a8..965c672 100644
     VkPhysicalDeviceMemoryProperties memory_properties;
     bool mem_type_spoof;
     VkPhysicalDeviceIDProperties id_properties;
+@@ -89,4 +97,31 @@ vkr_physical_device_mem_type_image_filter(const struct vkr_physical_device *phys
+       *mem_type_bits = bits;
+ }
+ 
++/* crate: after the spoof, keep a buffer or image the guest makes for dma-buf
++ * export off the host-visible memory types, when that memory is shared as
++ * Metal objects: those can't be mapped (vkr_device_memory_export_blob), so
++ * the guest's resource for such memory would never be made. Mesa's prime
++ * blit asks for a type that isn't DEVICE_LOCAL whenever it thinks the
++ * display server is on another GPU, which on X11 is always the case here:
++ * its same-GPU check knows only PCI, and the guest's virtio-gpu is on the
++ * platform bus. Never leaves no type at all.
++ */
++static inline void
++vkr_physical_device_mem_type_export_filter(const struct vkr_physical_device *physical_dev,
++                                           bool guest_exports,
++                                           uint32_t *mem_type_bits)
++{
++   if (!physical_dev->use_metal_share || !guest_exports)
++      return;
++
++   uint32_t bits = *mem_type_bits;
++   const VkPhysicalDeviceMemoryProperties *p = &physical_dev->memory_properties;
++   for (uint32_t i = 0; i < p->memoryTypeCount; i++) {
++      if (p->memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
++         bits &= ~(1u << i);
++   }
++   if (bits)
++      *mem_type_bits = bits;
++}
++
+ #endif /* VKR_PHYSICAL_DEVICE_H */
 diff --git a/src/venus/vkr_renderer.c b/src/venus/vkr_renderer.c
 index 5dfb891..02a2b81 100644
 --- a/src/venus/vkr_renderer.c
