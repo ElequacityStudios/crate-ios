@@ -33,8 +33,9 @@ jobs:
       - run: sudo xcode-select -s /Applications/Xcode_27.1.app
       # KosmicKrisp's Mac build of Mesa's compilers needs LLVM and libclc.
       - run: brew install meson pkg-config llvm libclc spirv-llvm-translator spirv-tools
-      # virglrenderer's build reads YAML with Python.
-      - run: python3 -m pip install --quiet --break-system-packages pyyaml
+      # virglrenderer's build reads YAML with Python, and Venus's protocol
+      # headers are generated with Mako.
+      - run: python3 -m pip install --quiet --break-system-packages pyyaml mako
       - run: Scripts/build-idevice.sh
       - run: Scripts/build-slirp.sh
       - run: Scripts/build-moltenvk.sh

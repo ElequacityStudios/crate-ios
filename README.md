@@ -250,7 +250,7 @@ publish a new release with `./Scripts/release-frameworks.sh TAG`, then pin the
     ./Scripts/build-slirp.sh       # libslirp 4.9.7 and GLib 2.90.1; needs meson
     ./Scripts/build-moltenvk.sh    # MoltenVK from a pinned main commit; about 15 minutes
     ./Scripts/build-angle.sh       # ANGLE; a 4 GB checkout, ANGLE_SRC reuses one
-    ./Scripts/build-virgl.sh       # libepoxy 1.5.10 and virglrenderer main with Venus; needs PyYAML
+    ./Scripts/build-virgl.sh       # libepoxy 1.5.10 and virglrenderer main with Venus; needs PyYAML and Mako
     TOOLS_ONLY=1 ./Scripts/build-kk-mac.sh  # Mesa's build-time compilers; Homebrew's llvm and libclc
     ./Scripts/build-kk.sh          # KosmicKrisp, Mesa's Vulkan on Metal 4, for Venus
 

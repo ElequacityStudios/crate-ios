@@ -64,6 +64,8 @@ if [ "$(cat "$DEST/virglrenderer.version" 2>/dev/null)" = "$STAMP" ] \
 fi
 [ -f "$HEADERS/EGL/egl.h" ] || { echo "no ANGLE headers: run Scripts/build-angle.sh" >&2; exit 1; }
 python3 -c 'import yaml' 2>/dev/null || { echo "virglrenderer's build needs PyYAML: python3 -m pip install pyyaml" >&2; exit 1; }
+# Venus's protocol headers (venus-protocol, a meson subproject) are generated with Mako.
+python3 -c 'import mako' 2>/dev/null || { echo "virglrenderer's Venus needs Mako: python3 -m pip install mako" >&2; exit 1; }
 
 fetch() {  # url file sha256
     [ -f "$SRC/$2" ] || curl --fail --location --silent --show-error --output "$SRC/$2" "$1"
