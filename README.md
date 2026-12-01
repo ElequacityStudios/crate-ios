@@ -8,6 +8,8 @@
 
 <p align="center">Full Linux distributions, desktop and all, running in virtual machines on your iPhone and iPad, entirely on the device.</p>
 
+<p align="center"><a href="https://oneamendez.github.io/crate/">Website and guides</a></p>
+
 <p align="center">
   <img src="docs/media/desktop.png" width="80%" alt="Ubuntu's GNOME desktop with a terminal open, landscape on an iPhone Duo">
 </p>
@@ -56,6 +58,7 @@ Linux images of your own, and other operating systems.
 - GPU-accelerated desktops: the guest's OpenGL runs on the iPhone's GPU
 - Vulkan on the GPU too, through Venus on KosmicKrisp (A14 or M1 and later):
   games and Blender run on it, and their frames go straight to the desktop
+  ([installing Blender](https://oneamendez.github.io/crate/guides/blender/))
 - Touch as a tablet, a hardware keyboard, or the on-screen one with a key row
   for Esc, Ctrl, Super, Tab, function keys and arrows
 - Supports a mouse or trackpad on iPad: wheel scrolling, right and middle click
