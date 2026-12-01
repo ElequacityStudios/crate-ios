@@ -3,7 +3,7 @@ process that shares its objects (virglrenderer-metal-share.patch).
 
 vkExportMetalObjectsEXT gives the MTLDevice, an image plane's MTLTexture,
 and the MTLBuffer that spans a memory's heap from offset 0. Other requests
-are left nil.
+are left as the caller passed them, so a caller zeroes them first.
 
 The entry point needs VK_USE_PLATFORM_METAL_EXT, Mesa's "macos" platform,
 which the iOS build turns on too. Its Metal WSI then builds for iOS but for

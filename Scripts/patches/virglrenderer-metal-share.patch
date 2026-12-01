@@ -32,11 +32,26 @@ X11 it always does here: its same-GPU check knows only PCI, and the guest's
 virtio-gpu is on the platform bus. That memory's resource was never made,
 and Xorg's import of it stopped Xorg's GL context for good.
 
+The guest is untrusted, so vrend checks what it imports: a buffer's offset,
+stride and size against the buffer and Metal's linear-texture alignment, and
+a texture's type, samples, layers and usage, of which ANGLE is told only what
+the texture has. An import's Vulkan image goes only after the current GL
+context's work has finished, since ANGLE and MoltenVK hold it by bare pointer
+until then. Two rings binding the same image keep one texture.
+
 diff --git a/server/render_context.c b/server/render_context.c
-index b44b5b5..fa6ea36 100644
+index b44b5b5..a5dda00 100644
 --- a/server/render_context.c
 +++ b/server/render_context.c
-@@ -109,12 +109,20 @@ render_context_dispatch_create_resource(struct render_context *ctx,
+@@ -11,6 +11,7 @@
+ #include "virgl_util.h"
+ 
+ #include "render_state.h"
++#include "virgl_resource.h"
+ 
+ void
+ render_context_update_timeline(struct render_context *ctx,
+@@ -109,12 +110,23 @@ render_context_dispatch_create_resource(struct render_context *ctx,
        .fd_type = VIRGL_RESOURCE_FD_INVALID,
     };
     int res_fd;
@@ -52,7 +67,10 @@ index b44b5b5..fa6ea36 100644
 +   /* crate: a pointer, no fd (see render_context_op_create_resource_reply) */
 +   if (reply.fd_type == VIRGL_RESOURCE_METAL) {
 +      reply.metal = (uint64_t)(uintptr_t)metal;
-+      return render_socket_send_reply(&ctx->socket, &reply, sizeof(reply));
++      ok = render_socket_send_reply(&ctx->socket, &reply, sizeof(reply));
++      if (!ok)
++         ((struct virgl_resource_metal *)metal)->unref((struct virgl_resource_metal *)metal);
++      return ok;
 +   }
 +
     ok =
@@ -155,7 +173,7 @@ index 841b19c..de88e91 100644
        proxy_log("invalid reply for blob %" PRIu64, blob_id);
        return -1;
 diff --git a/src/venus/vkr_buffer.c b/src/venus/vkr_buffer.c
-index bba1f6a..5e9117b 100644
+index bba1f6a..679c1fe 100644
 --- a/src/venus/vkr_buffer.c
 +++ b/src/venus/vkr_buffer.c
 @@ -5,6 +5,8 @@
@@ -222,12 +240,29 @@ index bba1f6a..5e9117b 100644
  }
  
  static void
-@@ -150,6 +175,9 @@ vkr_dispatch_vkGetDeviceBufferMemoryRequirements(
+@@ -144,12 +169,26 @@ vkr_dispatch_vkGetDeviceBufferMemoryRequirements(
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++   /* crate: asked as vkCreateBuffer would make it (the guest's dma-buf is
++    * the driver's Metal heap) */
++   const bool guest_exports = vkr_metal_guest_exports(args->pInfo->pCreateInfo->pNext);
++   if (dev->physical_device->use_metal_share) {
++      VkExternalMemoryBufferCreateInfo *ext_info =
++         (VkExternalMemoryBufferCreateInfo *)vkr_find_struct(
++            args->pInfo->pCreateInfo->pNext, VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO);
++      if (ext_info)
++         ext_info->handleTypes = vkr_metal_host_handle_types(ext_info->handleTypes);
++   }
++
+    vn_replace_vkGetDeviceBufferMemoryRequirements_args_handle(args);
+    vk->GetDeviceBufferMemoryRequirements(args->device, args->pInfo,
+                                          args->pMemoryRequirements);
     vkr_physical_device_mem_type_spoof(
        dev->physical_device,
        &args->pMemoryRequirements->memoryRequirements.memoryTypeBits);
 +   vkr_physical_device_mem_type_export_filter(
-+      dev->physical_device, vkr_metal_guest_exports(args->pInfo->pCreateInfo->pNext),
++      dev->physical_device, guest_exports,
 +      &args->pMemoryRequirements->memoryRequirements.memoryTypeBits);
  }
  
@@ -246,10 +281,10 @@ index d1575b5..9e7d508 100644
  VKR_DEFINE_OBJECT_CAST(buffer, VK_OBJECT_TYPE_BUFFER, VkBuffer)
  
 diff --git a/src/venus/vkr_context.c b/src/venus/vkr_context.c
-index 03b46bc..ec06a77 100644
+index 03b46bc..0981eea 100644
 --- a/src/venus/vkr_context.c
 +++ b/src/venus/vkr_context.c
-@@ -345,6 +345,17 @@ vkr_context_create_resource_from_device_memory(struct vkr_context *ctx,
+@@ -345,6 +345,18 @@ vkr_context_create_resource_from_device_memory(struct vkr_context *ctx,
     if (!vkr_device_memory_export_blob(mem, blob_size, blob_flags, &blob))
        return false;
  
@@ -258,6 +293,7 @@ index 03b46bc..ec06a77 100644
 +      if (!vkr_context_import_resource_internal(ctx, res_id, blob_size, blob.type, -1,
 +                                                NULL)) {
 +         blob.metal->unref(blob.metal);
++         mem->exported = false;
 +         return false;
 +      }
 +      *out_blob = blob;
@@ -439,7 +475,7 @@ index 39ac8fb..2fe021b 100644
  VKR_DEFINE_OBJECT_CAST(device_memory, VK_OBJECT_TYPE_DEVICE_MEMORY, VkDeviceMemory)
  
 diff --git a/src/venus/vkr_image.c b/src/venus/vkr_image.c
-index df4bf74..4b023bb 100644
+index df4bf74..a22953c 100644
 --- a/src/venus/vkr_image.c
 +++ b/src/venus/vkr_image.c
 @@ -5,6 +5,9 @@
@@ -549,12 +585,30 @@ index df4bf74..4b023bb 100644
  }
  
  static void
-@@ -265,6 +306,9 @@ vkr_dispatch_vkGetDeviceImageMemoryRequirements(
+@@ -256,6 +297,17 @@ vkr_dispatch_vkGetDeviceImageMemoryRequirements(
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++   /* crate: asked as vkCreateImage would make it (the guest's dma-buf is
++    * the driver's Metal heap) */
++   const bool guest_exports = vkr_metal_guest_exports(args->pInfo->pCreateInfo->pNext);
++   if (dev->physical_device->use_metal_share) {
++      VkExternalMemoryImageCreateInfo *ext_info =
++         (VkExternalMemoryImageCreateInfo *)vkr_find_struct(
++            args->pInfo->pCreateInfo->pNext, VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO);
++      if (ext_info)
++         ext_info->handleTypes = vkr_metal_host_handle_types(ext_info->handleTypes);
++   }
++
+    vn_replace_vkGetDeviceImageMemoryRequirements_args_handle(args);
+    vk->GetDeviceImageMemoryRequirements(args->device, args->pInfo,
+                                         args->pMemoryRequirements);
+@@ -265,6 +317,9 @@ vkr_dispatch_vkGetDeviceImageMemoryRequirements(
     vkr_physical_device_mem_type_image_filter(
        dev->physical_device, args->pInfo->pCreateInfo->tiling,
        &args->pMemoryRequirements->memoryRequirements.memoryTypeBits);
 +   vkr_physical_device_mem_type_export_filter(
-+      dev->physical_device, vkr_metal_guest_exports(args->pInfo->pCreateInfo->pNext),
++      dev->physical_device, guest_exports,
 +      &args->pMemoryRequirements->memoryRequirements.memoryTypeBits);
  }
  
@@ -574,10 +628,10 @@ index 3223670..7fc1d52 100644
  
 diff --git a/src/venus/vkr_metal.c b/src/venus/vkr_metal.c
 new file mode 100644
-index 0000000..fb427a3
+index 0000000..19478b2
 --- /dev/null
 +++ b/src/venus/vkr_metal.c
-@@ -0,0 +1,188 @@
+@@ -0,0 +1,194 @@
 +/*
 + * Copyright 2026 crate's authors
 + * SPDX-License-Identifier: MIT
@@ -745,7 +799,8 @@ index 0000000..fb427a3
 +                            struct vkr_metal_share *share,
 +                            VkImage image)
 +{
-+   if (image != share->image || share->texture || !dev->ExportMetalObjectsEXT)
++   if (image != share->image || __atomic_load_n(&share->texture, __ATOMIC_ACQUIRE) ||
++       !dev->ExportMetalObjectsEXT)
 +      return;
 +
 +   VkExportMetalTextureInfoEXT texture_info = {
@@ -763,8 +818,13 @@ index 0000000..fb427a3
 +      return;
 +   }
 +
-+   CFRetain((CFTypeRef)texture_info.mtlTexture);
-+   __atomic_store_n(&share->texture, (void *)texture_info.mtlTexture, __ATOMIC_RELEASE);
++   /* Rings bind on threads of their own: the first to bind keeps its texture */
++   void *texture = (void *)texture_info.mtlTexture;
++   void *none = NULL;
++   CFRetain((CFTypeRef)texture);
++   if (!__atomic_compare_exchange_n(&share->texture, &none, texture, false, __ATOMIC_ACQ_REL,
++                                    __ATOMIC_ACQUIRE))
++      CFRelease((CFTypeRef)texture);
 +}
 diff --git a/src/venus/vkr_metal.h b/src/venus/vkr_metal.h
 new file mode 100644
@@ -1326,7 +1386,7 @@ index 8b59c2f..a655ef2 100644
     bool gbm_direct_transfer;
  #ifdef WIN32
 diff --git a/src/vrend/vrend_winsys_egl.c b/src/vrend/vrend_winsys_egl.c
-index c15f6b6..4d0dba3 100644
+index c15f6b6..352b6fc 100644
 --- a/src/vrend/vrend_winsys_egl.c
 +++ b/src/vrend/vrend_winsys_egl.c
 @@ -56,6 +56,13 @@
@@ -1362,7 +1422,7 @@ index c15f6b6..4d0dba3 100644
  };
  
  static bool virgl_egl_has_extension_in_string(const char *haystack, const char *needle)
-@@ -1093,3 +1112,290 @@ int virgl_egl_open_drm_fd(struct virgl_egl *egl)
+@@ -1093,3 +1112,330 @@ int virgl_egl_open_drm_fd(struct virgl_egl *egl)
     return open(drm_path, O_RDWR | O_CLOEXEC);
  #endif
  }
@@ -1503,6 +1563,24 @@ index c15f6b6..4d0dba3 100644
 +      return NULL;
 +   }
 +
++   /* The guest chooses the offset, stride and size: Metal checks none of them
++    * outside its validation layer, and the texture would reach past the
++    * buffer into whatever the heap holds next. */
++   const uint64_t bpp = pixel_format == 115 ? 8 : 4;
++   void *device = (void *)virgl_egl_metal_get(buffer, "device");
++   const uint64_t align =
++      ((unsigned long (*)(void *, SEL, unsigned long))objc_msgSend)(
++         device, sel_registerName("minimumLinearTextureAlignmentForPixelFormat:"), pixel_format);
++   const uint64_t length = virgl_egl_metal_get(buffer, "length");
++   if (!width || !height || !align || (uint64_t)stride < (uint64_t)width * bpp ||
++       stride % align || offset % align ||
++       (uint64_t)offset + (uint64_t)stride * (height - 1) + (uint64_t)width * bpp > length) {
++      virgl_error("%s: a %ux%u image at offset %u, stride %u doesn't fit a %llu-byte buffer "
++                  "aligned to %llu\n", __func__, width, height, offset, stride,
++                  (unsigned long long)length, (unsigned long long)align);
++      return NULL;
++   }
++
 +   void *pool = objc_autoreleasePoolPush();
 +
 +   /* [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:width:height:mipmapped:NO] */
@@ -1543,6 +1621,14 @@ index c15f6b6..4d0dba3 100644
 +{
 +   if (!import)
 +      return;
++   /* ANGLE holds the image without a reference and records commands that
++    * name it (copies, barriers) before it submits them, and MoltenVK's
++    * commands keep a bare pointer to it. Finish the current context's work
++    * before the image goes; ANGLE submits a context's work whenever another
++    * becomes current, so the others' is already with MoltenVK. Imports go
++    * when a swapchain does, rarely. */
++   if (import->image)
++      glFinish();
 +   if (import->egl_image)
 +      eglDestroyImageKHR(egl->egl_display, import->egl_image);
 +   if (import->image)
@@ -1576,6 +1662,21 @@ index c15f6b6..4d0dba3 100644
 +      goto fail;
 +   }
 +
++   /* The guest made the image: ANGLE is told a 2D image with one sample and
++    * one layer, which it must then be, and only the uses Metal allows.
++    * MTLTextureType2D is 2; MTLTextureUsageShaderRead 0x1, RenderTarget 0x4. */
++   const unsigned long usage = virgl_egl_metal_get(texture, "usage");
++   if (virgl_egl_metal_get(texture, "textureType") != 2 ||
++       virgl_egl_metal_get(texture, "sampleCount") != 1 ||
++       virgl_egl_metal_get(texture, "arrayLength") != 1 || !(usage & 0x1)) {
++      virgl_error("%s: only a single-sampled 2D texture shaders can read is shared\n", __func__);
++      goto fail;
++   }
++   VkImageUsageFlags image_usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
++                                   VK_IMAGE_USAGE_TRANSFER_DST_BIT;
++   if (usage & 0x4)
++      image_usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
++
 +   const VkImportMetalTextureInfoEXT import_info = {
 +      .sType = VK_STRUCTURE_TYPE_IMPORT_METAL_TEXTURE_INFO_EXT,
 +      .plane = VK_IMAGE_ASPECT_PLANE_0_BIT,
@@ -1595,8 +1696,7 @@ index c15f6b6..4d0dba3 100644
 +      .arrayLayers = 1,
 +      .samples = VK_SAMPLE_COUNT_1_BIT,
 +      .tiling = VK_IMAGE_TILING_OPTIMAL,
-+      .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-+               VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
++      .usage = image_usage,
 +      .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
 +      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
 +   };
