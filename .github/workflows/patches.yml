@@ -1,0 +1,32 @@
+# Checks that the GPU stack's patches still apply to the upstream commits the
+# build scripts pin (Scripts/check-patches.sh), whenever a build script or a
+# patch changes. Bumping a pin is then a reviewed change that fails here if a
+# patch needs rebasing, rather than a surprise in the next frameworks build.
+# Linux and a few seconds of fetching, so it also runs while the repository
+# is private.
+name: patches
+on:
+  push:
+    paths:
+      - Scripts/build-*.sh
+      - Scripts/patches/**
+      - Scripts/check-patches.sh
+      - .github/workflows/patches.yml
+  pull_request:
+    paths:
+      - Scripts/build-*.sh
+      - Scripts/patches/**
+      - Scripts/check-patches.sh
+      - .github/workflows/patches.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: Scripts/check-patches.sh
