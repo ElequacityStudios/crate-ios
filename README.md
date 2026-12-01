@@ -8,7 +8,7 @@
 
 <p align="center">Full Linux distributions, desktop and all, running in virtual machines on your iPhone and iPad, entirely on the device.</p>
 
-<p align="center"><a href="https://oneamendez.github.io/crate/">Website and guides</a></p>
+<p align="center"><b><a href="https://oneamendez.github.io/crate/">crate's website</a></b>: videos of it running, the install guide, guides, FAQ and gallery.</p>
 
 <p align="center">
   <img src="docs/media/desktop.png" width="80%" alt="Ubuntu's GNOME desktop with a terminal open, landscape on an iPhone Duo">
