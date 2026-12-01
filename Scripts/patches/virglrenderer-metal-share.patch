@@ -39,6 +39,13 @@ the texture has. An import's Vulkan image goes only after the current GL
 context's work has finished, since ANGLE and MoltenVK hold it by bare pointer
 until then. Two rings binding the same image keep one texture.
 
+ANGLE's GL has no texture format for Metal's BGR10A2 (Vulkan's A2R10G10B10),
+which a guest's 10-bit BGR frames are, so the image is given to it as
+RGB10_A2, as vrend stores those formats on GLES; Vulkan still reads the
+memory in its own channel order. Should ANGLE refuse an image anyway, the
+import fails instead of acquiring a texture with no image, which crashed the
+host.
+
 diff --git a/server/render_context.c b/server/render_context.c
 index b44b5b5..a5dda00 100644
 --- a/server/render_context.c
@@ -1293,7 +1300,7 @@ index 93e5308..25814e8 100644
        /* Avoid a default case so that -Wswitch will tell us at compile time if a
         * new virgl resource type is added without being handled here.
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 7ad8339..79f1b79 100644
+index 7ad8339..d5cd679 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -49,6 +49,10 @@
@@ -1319,7 +1326,7 @@ index 7ad8339..79f1b79 100644
  #ifdef ENABLE_GBM
     if (res->egl_image) {
        virgl_egl_image_destroy(egl, res->egl_image);
-@@ -13612,6 +13621,50 @@ vrend_renderer_pipe_resource_set_type(struct vrend_context *ctx,
+@@ -13612,6 +13621,60 @@ vrend_renderer_pipe_resource_set_type(struct vrend_context *ctx,
        };
        struct vrend_resource *gr;
  
@@ -1352,8 +1359,18 @@ index 7ad8339..79f1b79 100644
 +         }
 +         gr->storage_bits |= VREND_STORAGE_EGL_IMAGE;
 +
++         /* ANGLE may refuse the image for this texture (a format its GL lacks):
++          * the texture then has no image, and acquiring it would crash */
++         while (glGetError() != GL_NO_ERROR) {}
 +         int ret = vrend_resource_alloc_texture(gr, gr->base.format, gr->egl_image);
-+         if (ret) {
++         const GLenum gl_error = ret ? GL_NO_ERROR : glGetError();
++         if (ret || gl_error != GL_NO_ERROR) {
++            if (gl_error != GL_NO_ERROR) {
++               virgl_error("%s: resource %u: GL refused its Metal image (%#x)\n", __func__,
++                           res_id, gl_error);
++               glDeleteTextures(1, &gr->gl_id);
++               ret = EINVAL;
++            }
 +            virgl_egl_metal_import_destroy(egl, gr->metal_import);
 +            FREE(gr);
 +            return ret;
@@ -1386,7 +1403,7 @@ index 8b59c2f..a655ef2 100644
     bool gbm_direct_transfer;
  #ifdef WIN32
 diff --git a/src/vrend/vrend_winsys_egl.c b/src/vrend/vrend_winsys_egl.c
-index c15f6b6..352b6fc 100644
+index c15f6b6..f47de66 100644
 --- a/src/vrend/vrend_winsys_egl.c
 +++ b/src/vrend/vrend_winsys_egl.c
 @@ -56,6 +56,13 @@
@@ -1422,7 +1439,7 @@ index c15f6b6..352b6fc 100644
  };
  
  static bool virgl_egl_has_extension_in_string(const char *haystack, const char *needle)
-@@ -1093,3 +1112,330 @@ int virgl_egl_open_drm_fd(struct virgl_egl *egl)
+@@ -1093,3 +1112,337 @@ int virgl_egl_open_drm_fd(struct virgl_egl *egl)
     return open(drm_path, O_RDWR | O_CLOEXEC);
  #endif
  }
@@ -1440,6 +1457,8 @@ index c15f6b6..352b6fc 100644
 +#define CRATE_EGL_VULKAN_IMAGE_CREATE_INFO_HI_ANGLE 0x34D4
 +#define CRATE_EGL_VULKAN_IMAGE_CREATE_INFO_LO_ANGLE 0x34D5
 +#define CRATE_GL_LAYOUT_GENERAL_EXT 0x958D
++#define CRATE_EGL_TEXTURE_INTERNAL_FORMAT_ANGLE 0x345D
++#define CRATE_GL_RGB10_A2 0x8059
 +
 +struct virgl_egl_metal_import {
 +   void *texture;
@@ -1722,12 +1741,17 @@ index c15f6b6..352b6fc 100644
 +      goto fail;
 +   }
 +
-+   /* What ANGLE is told the image was made with */
++   /* What ANGLE is told the image was made with. Its GL has no texture
++    * format for Vulkan's A2R10G10B10 (Metal's BGR10A2, the guest's 10-bit BGR
++    * frames): it takes it as RGB10_A2, as vrend stores those formats on GLES,
++    * and Vulkan still reads the memory in its own channel order. */
 +   image_info.pNext = NULL;
 +   const uint64_t info_ptr = (uint64_t)(uintptr_t)&image_info;
++   const bool as_rgb10a2 = format == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
 +   const EGLint attribs[] = {
 +      CRATE_EGL_VULKAN_IMAGE_CREATE_INFO_HI_ANGLE, (EGLint)(info_ptr >> 32),
 +      CRATE_EGL_VULKAN_IMAGE_CREATE_INFO_LO_ANGLE, (EGLint)(info_ptr & 0xffffffff),
++      as_rgb10a2 ? CRATE_EGL_TEXTURE_INTERNAL_FORMAT_ANGLE : EGL_NONE, CRATE_GL_RGB10_A2,
 +      EGL_NONE,
 +   };
 +   import->egl_image = eglCreateImageKHR(egl->egl_display, EGL_NO_CONTEXT,
