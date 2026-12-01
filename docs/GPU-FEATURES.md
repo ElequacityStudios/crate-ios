@@ -76,9 +76,10 @@ into MoltenVK's draw path.
 
 ## Phases
 
-**Where they stand (2026-11-29):** 0, 1 and 5 are done, on the Mac, the
-iPad, the Duo and the iPhone 16. The owner's call: release what works first
-(phase 6), then come back for 2, 3 and 4, in that order.
+**Where they stand (2026-12-01):** 0, 1, 5 and 6 are done: crate-ios 0.2.0
+shipped Venus, KosmicKrisp and frame sharing, tested on the Mac, the iPad,
+the Duo and the iPhone 16. Next, as the owner decided: 2, 3 and 4, in that
+order.
 
 | Phase | Status |
 |---|---|
@@ -88,7 +89,7 @@ iPad, the Duo and the iPhone 16. The owner's call: release what works first
 | 3. Desktop OpenGL through Zink | After the release; needs 2 |
 | 4. ANGLE on KosmicKrisp | After the release; optional |
 | 5. Frame sharing | Done on the Mac, the iPad, the Duo and the iPhone 16 |
-| 6. Release | Next |
+| 6. Release | Done: crate-ios v0.2.0 (2026-12-01) |
 
 Loose ends kept for later:
 - a fullscreen Venus app under labwc (the engine can't scan out a Venus blob);
@@ -363,9 +364,19 @@ place. No CPU copy.
   (offered as export only, and refused cleanly).
 
 ### 6. Release
-Venus itself isn't released yet: the app's `main` is 0.1.5 with virgl only,
-and the engine's `main` is v0.1.1. So this ships Venus, KosmicKrisp and
-frame sharing together, with VENUS.md's "Before shipping" list.
+**Released (2026-12-01), each attested by its own workflow:**
+- the app: crate-ios v0.2.0 (7), from f7837d3;
+- the engine: crate v0.2.0 (`venus` and `venus-fixes` merged in PR #6);
+- the frameworks: frameworks-2026.12.01, with KosmicKrisp and
+  virglrenderer's Venus;
+- the images: catalog 2026.12.01-8 (Arch `vulkan-virtio`, Ubuntu's Mesa
+  26.2 from -proposed, Debian `"venus": false`, Arch Xfce's autologin);
+- the website: the Blender guide, and the repository's About links the site.
+
+Before it, the app's `main` was 0.1.5 with virgl only, and the engine's
+`main` v0.1.1. The release shipped Venus, KosmicKrisp and frame sharing
+together, with VENUS.md's "Before shipping" list. The notes below are the
+record of how it got there.
 
 **Where it stands (2026-11-30): branch `venus-release`, 0.2.0 (7), local.**
 - Done in the app:

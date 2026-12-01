@@ -63,6 +63,9 @@ hang costs frames instead of the guest's desktop.
 ## What is left
 
 ### Before shipping
+Shipped in crate-ios 0.2.0 (2026-12-01); GPU-FEATURES.md's phase 6 has
+the versions. The list is kept as the record.
+
 1. **Release builds and devices.** A Release build with every patch, tried
    on the Duo, the iPhone 16 and the iPad. On the iPad (M4), the Debug build
    runs SuperTuxKart 1.5 on Vulkan through Venus in Ubuntu GNOME (8 GiB),
