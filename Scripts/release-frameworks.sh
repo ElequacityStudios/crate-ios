@@ -4,7 +4,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 # Publish the frameworks built on this Mac (idevice, libslirp and GLib, and the
-# GPU stack: MoltenVK, ANGLE, libepoxy, virglrenderer) as one zip, a release of
+# GPU stack: MoltenVK, ANGLE, libepoxy, virglrenderer and KosmicKrisp) as one zip, a release of
 # this repository, so Scripts/fetch-frameworks.sh and the ipa workflow get them
 # without building them: ANGLE alone is a 4 GB checkout. Print the line that
 # pins the release in fetch-frameworks.sh; commit that.
@@ -22,6 +22,11 @@ ITEMS="IDevice.xcframework IDevice.version Slirp.xcframework GLib.xcframework Sl
 for item in $ITEMS; do
     [ -e "$SRC/$item" ] || { echo "no Frameworks/$item: build it first" >&2; exit 1; }
 done
+# The app runs without KosmicKrisp (Venus stays on MoltenVK), so its absence
+# would go unnoticed in a release.
+for name in MoltenVK EGL GLESv2 epoxy virglrenderer.1 KosmicKrisp; do
+    [ -d "$SRC/GPU/$name.framework" ] || { echo "no Frameworks/GPU/$name.framework: build it first" >&2; exit 1; }
+done
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -34,7 +39,7 @@ SHA256="$(shasum -a 256 "$WORK/Frameworks.zip" | cut -d' ' -f1)"
 {
     echo "Frameworks the app builds with, from the scripts in Scripts/ at $(git -C "$REPO" rev-parse --short HEAD):"
     echo
-    for version in IDevice.version Slirp.version GPU/MoltenVK.version GPU/ANGLE.version GPU/virglrenderer.version; do
+    for version in IDevice.version Slirp.version GPU/MoltenVK.version GPU/ANGLE.version GPU/virglrenderer.version GPU/KosmicKrisp.version; do
         echo "- ${version%.version}: $(cat "$SRC/$version")"
     done
     echo

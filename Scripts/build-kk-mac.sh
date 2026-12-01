@@ -17,6 +17,10 @@
 # (virglrenderer-vulkan-driver-path.patch); unset, Venus is on MoltenVK as
 # before.
 #
+# TOOLS_ONLY=1 builds only what Scripts/build-kk.sh needs from here, Mesa's
+# build-time compilers, without the rest of the harness: the frameworks
+# workflow does that.
+#
 # Needs what Scripts/build-venus-mac.sh needs, plus Homebrew's llvm, libclc,
 # spirv-llvm-translator and spirv-tools, which build Mesa's mesa_clc to
 # precompile KosmicKrisp's CL kernels. Python's mako, pyyaml and packaging go
@@ -47,10 +51,12 @@ quietly() {  # a step's output only when it fails
 }
 
 # The rest of the harness, with the driver-path patch, first.
-DEST="$DEST" "$REPO/Scripts/build-venus-mac.sh"
-if grep -qxF "$STAMP" "$DEST/kk-version" 2>/dev/null && [ -f "$DEST/lib/libvulkan_kosmickrisp.dylib" ]; then
-    echo "$STAMP already in $DEST"
-    exit 0
+if [ -z "${TOOLS_ONLY:-}" ]; then
+    DEST="$DEST" "$REPO/Scripts/build-venus-mac.sh"
+    if grep -qxF "$STAMP" "$DEST/kk-version" 2>/dev/null && [ -f "$DEST/lib/libvulkan_kosmickrisp.dylib" ]; then
+        echo "$STAMP already in $DEST"
+        exit 0
+    fi
 fi
 
 LLVM="$(brew --prefix llvm 2>/dev/null || true)"
@@ -93,6 +99,10 @@ quietly meson setup "$WORK/build" "$WORK/mesa" --buildtype release \
     -Dplatforms=macos -Dvulkan-drivers=kosmickrisp -Dgallium-drivers= \
     -Dopengl=false -Dzstd=disabled -Dbuild-tests=false --prefer-static
 quietly meson compile -C "$WORK/build"
+if [ -n "${TOOLS_ONLY:-}" ]; then
+    echo "Mesa's build-time compilers in $WORK/build"
+    exit 0
+fi
 
 kk="$WORK/build/src/kosmickrisp/vulkan/libvulkan_kosmickrisp.dylib"
 [ -f "$kk" ] || { echo "no $kk" >&2; exit 1; }

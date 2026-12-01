@@ -1,5 +1,5 @@
 # Builds the frameworks the app links (idevice, libslirp and GLib, and the GPU
-# stack: MoltenVK, ANGLE, libepoxy, virglrenderer) from source with the
+# stack: MoltenVK, ANGLE, libepoxy, virglrenderer, KosmicKrisp) from source with the
 # Scripts/build-*.sh scripts, and publishes them as a frameworks release with
 # Scripts/release-frameworks.sh, attested: the release Scripts/fetch-frameworks.sh
 # and the ipa workflow fetch. Pin the VERSION and SHA256 it prints there.
@@ -31,7 +31,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sudo xcode-select -s /Applications/Xcode_27.1.app
-      - run: brew install meson pkg-config
+      # KosmicKrisp's Mac build of Mesa's compilers needs LLVM and libclc.
+      - run: brew install meson pkg-config llvm libclc spirv-llvm-translator spirv-tools
       # virglrenderer's build reads YAML with Python.
       - run: python3 -m pip install --quiet --break-system-packages pyyaml
       - run: Scripts/build-idevice.sh
@@ -39,6 +40,8 @@ jobs:
       - run: Scripts/build-moltenvk.sh
       - run: Scripts/build-angle.sh
       - run: Scripts/build-virgl.sh
+      - run: TOOLS_ONLY=1 Scripts/build-kk-mac.sh
+      - run: Scripts/build-kk.sh
       - name: Release
         env:
           TAG: ${{ inputs.tag }}

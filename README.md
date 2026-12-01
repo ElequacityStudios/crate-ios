@@ -54,6 +54,8 @@ Linux images of your own, and other operating systems.
 - Ubuntu, Debian and Arch Linux ARM from a catalog, each with an account of your own
 - A disk size of your choice at install, and a memory limit you can change later
 - GPU-accelerated desktops: the guest's OpenGL runs on the iPhone's GPU
+- Vulkan on the GPU too, through Venus on KosmicKrisp (A14 or M1 and later):
+  games and Blender run on it, and their frames go straight to the desktop
 - Touch as a tablet, a hardware keyboard, or the on-screen one with a key row
   for Esc, Ctrl, Super, Tab, function keys and arrows
 - Supports a mouse or trackpad on iPad: wheel scrolling, right and middle click
@@ -243,9 +245,14 @@ publish a new release with `./Scripts/release-frameworks.sh TAG`, then pin the
 
     ./Scripts/build-idevice.sh     # idevice v0.1.68 from source; needs Rust
     ./Scripts/build-slirp.sh       # libslirp 4.9.7 and GLib 2.90.1; needs meson
-    ./Scripts/build-moltenvk.sh    # MoltenVK 1.4.2; about 15 minutes
+    ./Scripts/build-moltenvk.sh    # MoltenVK from a pinned main commit; about 15 minutes
     ./Scripts/build-angle.sh       # ANGLE; a 4 GB checkout, ANGLE_SRC reuses one
-    ./Scripts/build-virgl.sh       # libepoxy 1.5.10 and virglrenderer 1.3.0; needs PyYAML
+    ./Scripts/build-virgl.sh       # libepoxy 1.5.10 and virglrenderer main with Venus; needs PyYAML
+    TOOLS_ONLY=1 ./Scripts/build-kk-mac.sh  # Mesa's build-time compilers; Homebrew's llvm and libclc
+    ./Scripts/build-kk.sh          # KosmicKrisp, Mesa's Vulkan on Metal 4, for Venus
+
+`./Scripts/check-patches.sh` checks that every GPU patch still applies to its
+pinned commit, as the `patches` workflow does on each change.
 
 Once this repository is public, the `frameworks` workflow, run by hand, does
 the same on GitHub: it builds them all, publishes the release with an
@@ -280,6 +287,11 @@ this project's own, `com.amendez.crate`.
   an external monitor, open Settings → Displays inside the VM and pick a
   resolution with the monitor's aspect ratio, such as 1920 × 1080 for a 16:9
   monitor.
+- **Debian 13 starts with Vulkan on the GPU off.** Its Mesa offers a GPU
+  Vulkan device that can't draw to a window, so a Vulkan app would pick it and
+  fail. Its Vulkan apps draw on the CPU until Debian ships Mesa 26.2. Each VM's
+  settings can turn it on or off; Ubuntu and Arch need Mesa's Venus driver
+  (`mesa-vulkan-drivers`, `vulkan-virtio`) installed.
 
 ## License
 

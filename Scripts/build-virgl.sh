@@ -53,7 +53,9 @@ PATCHES=("$REPO"/Scripts/patches/virglrenderer-angle-integer-attribs.patch
          "$REPO"/Scripts/patches/virglrenderer-image-host-import.patch
          "$REPO"/Scripts/patches/virglrenderer-metal-share.patch)
 DIAGNOSTIC="${VIRGL_DIAGNOSTIC:-}"
-STAMP="libepoxy $EPOXY_VERSION, virglrenderer ${VIRGL_COMMIT:0:12} with Venus, ${#PATCHES[@]} patches${DIAGNOSTIC:+, diagnostic}"
+# The patches' hash too, so changing one rebuilds.
+PATCH_HASH="$(cat "${PATCHES[@]}" "$REPO/Scripts/patches/libepoxy-ios-angle.patch" | shasum | cut -c1-8)"
+STAMP="libepoxy $EPOXY_VERSION, virglrenderer ${VIRGL_COMMIT:0:12} with Venus, ${#PATCHES[@]} patches ($PATCH_HASH)${DIAGNOSTIC:+, diagnostic}"
 
 if [ "$(cat "$DEST/virglrenderer.version" 2>/dev/null)" = "$STAMP" ] \
     && [ -d "$DEST/virglrenderer.1.framework" ] && [ -d "$DEST/epoxy.framework" ]; then
