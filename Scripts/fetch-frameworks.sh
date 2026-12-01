@@ -14,8 +14,8 @@
 # workflow built the zip (the ipa workflow sets it).
 set -euo pipefail
 
-VERSION=frameworks-2026.11.14
-SHA256=0c7d5d9527cb8b25b9a2800333e5588b61410cd3c342264037deafbdd8ecb3e7
+VERSION=frameworks-2026.12.01
+SHA256=9e842d70ec8d95ef25ae3f9e54428800209c78854cb1b47767f0ecc907ccdea7
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="$REPO/Frameworks"
