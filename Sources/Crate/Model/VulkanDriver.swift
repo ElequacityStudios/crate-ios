@@ -50,8 +50,8 @@ enum VulkanDriver: String, CaseIterable, Identifiable {
 
     /// Points virglrenderer at the driver for this launch, and says which in
     /// the log. The launch argument `--venus-driver=moltenvk` picks MoltenVK
-    /// whatever Settings says; a debug build's env.txt can still say
-    /// otherwise (an empty VKR_VULKAN_DRIVER means MoltenVK).
+    /// whatever Settings says. A VKR_VULKAN_DRIVER already in the
+    /// environment wins over both (empty means MoltenVK).
     static func choose() {
         let asked = ProcessInfo.processInfo.arguments.contains("--venus-driver=moltenvk")
             ? .moltenVK : chosen

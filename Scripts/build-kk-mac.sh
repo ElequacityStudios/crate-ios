@@ -53,7 +53,10 @@ quietly() {  # a step's output only when it fails
 # The rest of the harness, with the driver-path patch, first.
 if [ -z "${TOOLS_ONLY:-}" ]; then
     DEST="$DEST" "$REPO/Scripts/build-venus-mac.sh"
-    if grep -qxF "$STAMP" "$DEST/kk-version" 2>/dev/null && [ -f "$DEST/lib/libvulkan_kosmickrisp.dylib" ]; then
+    # $DEST is shared by every checkout, the compilers in .deps aren't: skip
+    # only when this checkout has them too.
+    if grep -qxF "$STAMP" "$DEST/kk-version" 2>/dev/null && [ -f "$DEST/lib/libvulkan_kosmickrisp.dylib" ] \
+            && grep -qxF "$STAMP" "$WORK/build/tools-version" 2>/dev/null; then
         echo "$STAMP already in $DEST"
         exit 0
     fi
@@ -91,7 +94,7 @@ rm -rf "$WORK/build" "$WORK/mesa"
 mkdir -p "$WORK/mesa"
 git -C "$dir" archive "$MESA_COMMIT" | tar -x -C "$WORK/mesa"
 for p in "${PATCHES[@]}"; do
-    patch --quiet -p1 -d "$WORK/mesa" < "$p"
+    patch --quiet --forward --batch -p1 -d "$WORK/mesa" < "$p"
 done
 export PATH="$VENV/bin:$LLVM/bin:$PATH"
 export PKG_CONFIG_PATH="$(brew --prefix)/lib/pkgconfig:$LLVM/lib/pkgconfig"
@@ -99,6 +102,8 @@ quietly meson setup "$WORK/build" "$WORK/mesa" --buildtype release \
     -Dplatforms=macos -Dvulkan-drivers=kosmickrisp -Dgallium-drivers= \
     -Dopengl=false -Dzstd=disabled -Dbuild-tests=false --prefer-static
 quietly meson compile -C "$WORK/build"
+# What Scripts/build-kk.sh checks before using this build's compilers.
+echo "$STAMP" > "$WORK/build/tools-version"
 if [ -n "${TOOLS_ONLY:-}" ]; then
     echo "Mesa's build-time compilers in $WORK/build"
     exit 0

@@ -44,8 +44,10 @@ if [ "$(cat "$DEST/KosmicKrisp.version" 2>/dev/null)" = "$STAMP" ] && [ -d "$DES
     exit 0
 fi
 for tool in src/compiler/clc/mesa_clc src/compiler/spirv/vtn_bindgen2 src/kosmickrisp/clc/kk_clc; do
-    [ -x "$NATIVE/$tool" ] || { echo "no $NATIVE/$tool: run Scripts/build-kk-mac.sh first" >&2; exit 1; }
+    [ -x "$NATIVE/$tool" ] || { echo "no $NATIVE/$tool: run TOOLS_ONLY=1 Scripts/build-kk-mac.sh first" >&2; exit 1; }
 done
+grep -q "^KosmicKrisp from Mesa ${MESA_COMMIT:0:12}," "$NATIVE/tools-version" 2>/dev/null \
+    || { echo "Mesa's compilers in $NATIVE aren't from Mesa ${MESA_COMMIT:0:12}: run TOOLS_ONLY=1 Scripts/build-kk-mac.sh" >&2; exit 1; }
 [ -x "$VENV/bin/python3" ] || { echo "no $VENV: run Scripts/build-kk-mac.sh first" >&2; exit 1; }
 git -C "$SRC/mesa-main" cat-file -e "$MESA_COMMIT^{commit}" 2>/dev/null \
     || { echo "no Mesa $MESA_COMMIT in $SRC/mesa-main: run Scripts/build-kk-mac.sh first" >&2; exit 1; }
@@ -58,7 +60,7 @@ rm -rf "$WORK"
 mkdir -p "$WORK/mesa" "$WORK/tools"
 git -C "$SRC/mesa-main" archive "$MESA_COMMIT" | tar -x -C "$WORK/mesa"
 for p in "${PATCHES[@]}"; do
-    patch --quiet -p1 -d "$WORK/mesa" < "$p"
+    patch --quiet --forward --batch -p1 -d "$WORK/mesa" < "$p"
 done
 # The build machine's compilers, found by name (-Dmesa-clc=system and
 # -Dprecomp-compiler=system).

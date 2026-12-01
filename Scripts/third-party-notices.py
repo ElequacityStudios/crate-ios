@@ -66,14 +66,25 @@ def at_commit(checkout, commit, path):
     return out
 
 
-def header_license(checkout, commit, path):
+def first_comment(source, out):
     # A file that states its license in its first comment, as that comment.
-    source = at_commit(checkout, commit, path).read_text()
-    comment = re.search(r"/\*(.*?)\*/", source, re.S).group(1)
+    comment = re.search(r"/\*(.*?)\*/", source.read_text(), re.S).group(1)
     lines = [re.sub(r"^\s*\*+ ?", "", line).rstrip() for line in comment.split("\n")]
-    out = EXTRACTED / checkout.name / commit[:12] / (path + ".license")
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(lines).strip("\n") + "\n")
     return out
+
+
+def header_license(checkout, commit, path):
+    source = at_commit(checkout, commit, path)
+    return first_comment(source, source.with_name(source.name + ".license"))
+
+
+# venus-protocol, which virglrenderer's meson wrap fetches at a tag and
+# compiles in for Venus: its generated headers say MIT, with no license file.
+VENUS_PROTOCOL = re.search(r"^revision = (\S+)", at_commit(VIRGL, VIRGL_COMMIT, "subprojects/venus-protocol.wrap")
+                           .read_text(), re.M).group(1)
+VENUS_PROTOCOL_SRC = DEPS / ("virgl-build/virglrenderer/subprojects/venus-protocol-" + VENUS_PROTOCOL.lstrip("v"))
 
 
 def revision(name):
@@ -154,6 +165,10 @@ COMPONENTS = [
     ("virglrenderer", "main " + VIRGL_COMMIT[:12], "MIT", "https://gitlab.freedesktop.org/virgl/virglrenderer",
      "virglrenderer.1.framework, built with " + patches("build-virgl.sh"),
      [at_commit(VIRGL, VIRGL_COMMIT, "COPYING")]),
+    ("venus-protocol", VENUS_PROTOCOL + ", as virglrenderer's meson wrap pins it", "MIT",
+     "https://gitlab.freedesktop.org/virgl/venus-protocol", "compiled into virglrenderer.1.framework",
+     [first_comment(VENUS_PROTOCOL_SRC / "templates/renderer.h", EXTRACTED / "venus-protocol" / "renderer.h.license"),
+      at_commit(MESA, MESA_COMMIT, "licenses/MIT")]),
     ("KosmicKrisp (Mesa)", "main " + MESA_COMMIT[:12], "MIT", "https://gitlab.freedesktop.org/mesa/mesa",
      "KosmicKrisp.framework, Venus's Vulkan driver, built with " + patches("build-kk.sh"),
      [at_commit(MESA, MESA_COMMIT, "licenses/MIT")]),

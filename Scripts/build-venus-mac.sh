@@ -100,13 +100,13 @@ fi
 
 rm -rf "$WORK/libepoxy-$EPOXY_VERSION" "$WORK/virglrenderer" "$WORK/epoxy" "$WORK/virgl" "$WORK/prefix"
 tar -xf "$SRC/libepoxy-$EPOXY_VERSION.tar.gz" -C "$WORK"
-patch --quiet -p1 -d "$WORK/libepoxy-$EPOXY_VERSION" < "$REPO/Scripts/patches/libepoxy-ios-angle.patch"
-patch --quiet -p1 -d "$WORK/libepoxy-$EPOXY_VERSION" < "$REPO/Scripts/patches/libepoxy-mac-angle.patch"
+patch --quiet --forward --batch -p1 -d "$WORK/libepoxy-$EPOXY_VERSION" < "$REPO/Scripts/patches/libepoxy-ios-angle.patch"
+patch --quiet --forward --batch -p1 -d "$WORK/libepoxy-$EPOXY_VERSION" < "$REPO/Scripts/patches/libepoxy-mac-angle.patch"
 mkdir -p "$WORK/virglrenderer"
 git -C "$SRC/virglrenderer-main" archive "$VIRGL_COMMIT" | tar -x -C "$WORK/virglrenderer"
 # Venus's protocol headers come from a meson subproject, fetched by its wrap.
 for p in "${VIRGL_PATCHES[@]}"; do
-    patch --quiet -p1 -d "$WORK/virglrenderer" < "$p"
+    patch --quiet --forward --batch -p1 -d "$WORK/virglrenderer" < "$p"
 done
 
 prefix="$WORK/prefix"

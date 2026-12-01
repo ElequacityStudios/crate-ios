@@ -172,7 +172,8 @@ struct SettingsScreen: View {
 
     /// KosmicKrisp, unless this build lacks it or the GPU can't run it.
     private var graphicsSection: some View {
-        let available = VulkanDriver.kosmicKrispPath != nil && VulkanDriver.gpuRunsKosmicKrisp
+        let inBuild = VulkanDriver.kosmicKrispPath != nil
+        let available = inBuild && VulkanDriver.gpuRunsKosmicKrisp
         return Section {
             if available {
                 Picker("Vulkan driver", selection: $vulkanDriver) {
@@ -188,7 +189,9 @@ struct SettingsScreen: View {
         } footer: {
             Text(available
                  ? "What runs the VMs' Vulkan apps on the GPU. KosmicKrisp runs more of them, Blender among them, and hands their frames straight to the desktop. MoltenVK is there in case an app misbehaves on KosmicKrisp. A change applies the next time crate opens."
-                 : "The VMs' Vulkan apps run on MoltenVK: KosmicKrisp needs a GPU with Metal 4.")
+                 : inBuild
+                 ? "The VMs' Vulkan apps run on MoltenVK: KosmicKrisp needs a GPU with Metal 4."
+                 : "The VMs' Vulkan apps run on MoltenVK: this build of crate doesn't include KosmicKrisp.")
         }
     }
 

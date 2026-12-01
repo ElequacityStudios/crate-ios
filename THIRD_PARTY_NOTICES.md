@@ -31,6 +31,7 @@ piece is fetched or built.
 | zlib | as ANGLE 9addc29 pins it | Zlib | https://chromium.googlesource.com/chromium/src/third_party/zlib | linked into the GLESv2 framework |
 | libepoxy | 1.5.10 | MIT | https://github.com/anholt/libepoxy | epoxy.framework, built with one patch |
 | virglrenderer | main 8d49ed663813 | MIT | https://gitlab.freedesktop.org/virgl/virglrenderer | virglrenderer.1.framework, built with ten patches |
+| venus-protocol | v1.1.3, as virglrenderer's meson wrap pins it | MIT | https://gitlab.freedesktop.org/virgl/venus-protocol | compiled into virglrenderer.1.framework |
 | KosmicKrisp (Mesa) | main afec8ff30389 | MIT | https://gitlab.freedesktop.org/mesa/mesa | KosmicKrisp.framework, Venus's Vulkan driver, built with five patches |
 | BLAKE3 | 1.8.2, as Mesa afec8ff30389 carries it | CC0-1.0 OR Apache-2.0 | https://github.com/BLAKE3-team/BLAKE3 | compiled into KosmicKrisp.framework |
 | Berkeley SoftFloat | 3e, as Mesa afec8ff30389 carries it | BSD-3-Clause | http://www.jhauser.us/arithmetic/SoftFloat.html | compiled into KosmicKrisp.framework |
@@ -2753,7 +2754,14 @@ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 ````
 
-### KosmicKrisp (Mesa)
+### venus-protocol (renderer.h.license)
+
+````text
+Copyright 2020 Google LLC
+SPDX-License-Identifier: MIT
+````
+
+### venus-protocol (MIT); KosmicKrisp (Mesa)
 
 ````text
 Valid-License-Identifier: MIT

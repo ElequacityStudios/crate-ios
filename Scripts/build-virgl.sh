@@ -80,9 +80,9 @@ mkdir -p "$WORK"
 tar -xf "$SRC/libepoxy-$EPOXY_VERSION.tar.gz" -C "$WORK"
 mkdir -p "$WORK/virglrenderer"
 git -C "$VIRGL_SRC" archive "$VIRGL_COMMIT" | tar -x -C "$WORK/virglrenderer"
-patch --quiet -p1 -d "$WORK/libepoxy-$EPOXY_VERSION" < "$REPO/Scripts/patches/libepoxy-ios-angle.patch"
+patch --quiet --forward --batch -p1 -d "$WORK/libepoxy-$EPOXY_VERSION" < "$REPO/Scripts/patches/libepoxy-ios-angle.patch"
 for p in "${PATCHES[@]}"; do
-    patch --quiet -p1 -d "$WORK/virglrenderer" < "$p"
+    patch --quiet --forward --batch -p1 -d "$WORK/virglrenderer" < "$p"
 done
 
 sysroot="$(xcrun --sdk iphoneos --show-sdk-path)"
