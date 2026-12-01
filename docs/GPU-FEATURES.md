@@ -366,6 +366,51 @@ place. No CPU copy.
 Venus itself isn't released yet: the app's `main` is 0.1.5 with virgl only,
 and the engine's `main` is v0.1.1. So this ships Venus, KosmicKrisp and
 frame sharing together, with VENUS.md's "Before shipping" list.
+
+**Where it stands (2026-11-30): branch `venus-release`, 0.2.0 (7), local.**
+- Done in the app:
+  - The branch is `venus-frame-sharing` rebased on main.
+  - Each VM has "Vulkan on the GPU" in its settings: Debian 13 starts with
+    it off (by imageID, or the catalog's `venus` field), the rest on.
+  - Settings > Graphics picks KosmicKrisp or MoltenVK.
+  - The notices and PROVENANCE cover KosmicKrisp, virglrenderer main,
+    MoltenVK main and venus-protocol, and every patch has a header.
+  - `Scripts/check-patches.sh` and the `patches` workflow check every
+    patch against its pin.
+  - The frameworks workflow builds and releases KosmicKrisp.
+- **Review by four independent reviewers** (engine correctness, engine
+  memory safety, the patches, the app and its scripts). Every finding was
+  checked against the code before fixing.
+  - Fixed in the app's patches:
+    - Frame sharing's imports had a host use-after-free and guest-controlled
+      Metal texture bounds.
+    - The build scripts let `patch` reverse an already-applied patch.
+  - Fixed in the engine (local branch `venus-fixes`, 4 commits on `venus`,
+    with the owner's OK):
+    - The first VM decided Venus for the whole launch.
+    - An unmapping counted as settled while the machine stopped.
+    - A destroyed context's ring fences were never answered.
+    - A blob scanout could read past its mapping.
+    - hvf mapped part of a blob.
+  - Left: ids after a lost-GPU reset; window pointer alignment; unmap
+    latency.
+- **Checked on the iPad with all of it:**
+  - Debian KDE with Vulkan off first: llvmpipe only, desktop fine.
+  - Then Ubuntu in the same launch: Venus, frames all dma-bufs, three
+    vkcubes killed mid-frame, then SuperTuxKart at 113 fps and Blender at
+    18/23 ms.
+  - Arch Xfce on X11: 59 fps FIFO, about 295 unthrottled.
+- **Before it can be released, with the owner's go-ahead:**
+  - The engine's `venus` and `venus-fixes` into crate main, then a
+    release, with `fetch-crate.sh` pinned to it.
+  - The frameworks workflow's release (repository public), with
+    `fetch-frameworks.sh` pinned to it.
+  - The images: `vulkan-virtio` for Arch, and Mesa 26.2 plus
+    `mesa-vulkan-drivers` for Ubuntu.
+  - The Release build on the Duo, the iPad and the iPhone 16, and a long
+    run.
+  - One install on iOS 18-25, if a device has it: KosmicKrisp.framework
+    declares iOS 26.
 - CI that builds KosmicKrisp from a pinned Mesa commit, next to VENUS.md
   item 6.
 - THIRD_PARTY_NOTICES: Mesa is MIT.
