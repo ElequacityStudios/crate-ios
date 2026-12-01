@@ -419,9 +419,20 @@ frame sharing together, with VENUS.md's "Before shipping" list.
   import, export and video (GDAL, OpenVDB, DCMTK, FFmpeg...) are the rest.
   - Instead, a Blender page on crate's website, linked from the README, says
     how to install it.
-  - The Ubuntu image only gets what makes that work: Mesa 26.2 and
-    `mesa-vulkan-drivers`, and the FIFO-present setting Blender needs under
-    GNOME.
+  - The Ubuntu image only gets what makes that work: Mesa 26.2 (from
+    resolute-proposed, pinned to `src:mesa`, as on the iPad) and
+    `mesa-vulkan-drivers`. No Blender launcher: with frame sharing its
+    default present mode is the faster one (FIFO was for the CPU copy), and
+    the guide has people set its Vulkan backend in Preferences, which
+    persists. A launcher forcing `--gpu-backend vulkan` could fail in a VM
+    with Vulkan on the GPU off.
+  - Local branches, not pushed:
+    - images repo `gpu-vulkan` (e674466): Arch `vulkan-virtio`, Ubuntu's
+      Mesa from -proposed with a build check for 26.2 or later, and the
+      catalog's `"venus": false` for Debian;
+    - website repo `blender-guide` (ac742c5): the Blender guide, Vulkan in
+      Features, Debian's default in Known issues;
+    - here: the README links the website and the guide.
   - Ubuntu 26.04 still ships Mesa 26.0.8 (26.2.4 is in -proposed). The
     stock image has no Vulkan driver at all, so Venus breaks nothing there.
     But `apt install blender` brings `mesa-vulkan-drivers` 26.0 through
