@@ -1,3 +1,17 @@
+Mesa main's KosmicKrisp: draw triangle fans, and draws whose flat inputs come
+from the last vertex, without leaving the render pass.
+
+Metal can't draw triangle fans or take flat inputs from the last vertex, so
+KosmicKrisp reorders such draws on compute, which ends the render pass.
+Blender's viewport draws many of them. Instead the vertex shader reads the
+draw's indices itself (the index buffer's, or a draw's own vertex numbers
+without one), in Vulkan's order with the provoking vertex first, and the draw
+goes to Metal as a list without an index buffer. Indirect, multi-draw,
+predicated and primitive-restart draws still go through compute.
+
+Blender's viewport on an iPad (M4): Solid 67 to 40 ms a frame, Material
+Preview 46 to 30 ms. The Vulkan CTS on a Mac matches stock KosmicKrisp.
+
 diff --git a/src/kosmickrisp/compiler/msl_nir_gather_common.c b/src/kosmickrisp/compiler/msl_nir_gather_common.c
 index 662d485..d8b4600 100644
 --- a/src/kosmickrisp/compiler/msl_nir_gather_common.c

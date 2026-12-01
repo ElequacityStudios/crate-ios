@@ -6,8 +6,9 @@
 # Writes THIRD_PARTY_NOTICES.md: every piece of other people's code the app
 # carries, with its license's text as its own source states it. Run it after
 # changing a pinned version, from a Mac that has built the frameworks (the
-# license files come from those builds' sources) and has crate's checkout at
-# the version fetch-crate.sh pins:
+# license files come from those builds' sources, or from the pinned commit of
+# a checkout they were built from) and has crate's checkout at the version
+# fetch-crate.sh pins:
 #
 #     ./Scripts/third-party-notices.py
 #
@@ -26,15 +27,53 @@ REPO = Path(__file__).resolve().parent.parent
 DEPS = REPO / ".deps"
 ANGLE = Path(os.environ.get("ANGLE_SRC", DEPS / "angle"))
 CRATE = Path(os.environ.get("CRATE_DIR", Path.home() / "Repos/crate"))
-MOLTENVK = DEPS / "src/MoltenVK-1.4.2"
 GLIB = DEPS / "slirp-build/glib-2.90.1"
 CARGO = str(Path.home() / ".cargo/bin/cargo")
+# Texts taken from a pinned commit or a source file's header, written here.
+EXTRACTED = DEPS / "notices"
 
 
 def pinned(script, name):
     text = (REPO / "Scripts" / script).read_text()
     found = re.search(r'^%s=(?:"([^"]*)"|([^\s#]+))' % name, text, re.M)
     return found.group(1) if found.group(1) is not None else found.group(2)
+
+
+MOLTENVK_COMMIT = pinned("build-moltenvk.sh", "COMMIT")
+MOLTENVK = DEPS / ("src/MoltenVK-ios-" + MOLTENVK_COMMIT[:12])
+VIRGL_COMMIT = pinned("build-virgl.sh", "VIRGL_COMMIT")
+VIRGL = DEPS / "src/virglrenderer-main"
+MESA_COMMIT = pinned("build-kk.sh", "MESA_COMMIT")
+MESA = DEPS / "src/mesa-main"
+NUMBERS = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+           "eleven", "twelve"]
+
+
+def patches(script):
+    # How many patches the script applies: its PATCHES array.
+    text = (REPO / "Scripts" / script).read_text()
+    found = re.search(r"^PATCHES=\((.*?)\)", text, re.M | re.S)
+    count = len(re.findall(r"\.patch\b", found.group(1)))
+    return "%s patch%s" % (NUMBERS[count], "" if count == 1 else "es")
+
+
+def at_commit(checkout, commit, path):
+    # A file as the pinned commit has it, whatever the checkout has out.
+    out = EXTRACTED / checkout.name / commit[:12] / path
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(subprocess.run(["git", "-C", str(checkout), "show", "%s:%s" % (commit, path)],
+                                   capture_output=True, check=True).stdout)
+    return out
+
+
+def header_license(checkout, commit, path):
+    # A file that states its license in its first comment, as that comment.
+    source = at_commit(checkout, commit, path).read_text()
+    comment = re.search(r"/\*(.*?)\*/", source, re.S).group(1)
+    lines = [re.sub(r"^\s*\*+ ?", "", line).rstrip() for line in comment.split("\n")]
+    out = EXTRACTED / checkout.name / commit[:12] / (path + ".license")
+    out.write_text("\n".join(lines).strip("\n") + "\n")
+    return out
 
 
 def revision(name):
@@ -44,6 +83,9 @@ def revision(name):
 def both(name):
     # In MoltenVK at its revision, and in ANGLE at the one ANGLE pins.
     return "%s in MoltenVK, as ANGLE 9addc29 pins it in GLESv2" % revision(name)
+
+
+MESA_VERSION = "as Mesa %s carries it" % MESA_COMMIT[:12]
 
 
 def slirp_licenses():
@@ -79,7 +121,7 @@ COMPONENTS = [
      "linked into GLib.framework", [GLIB / "subprojects/pcre2-10.46/LICENCE.md"]),
     ("proxy-libintl", "0.5", "LGPL-2.0-or-later", "https://github.com/frida/proxy-libintl",
      "linked into GLib.framework", [GLIB / "subprojects/proxy-libintl-0.5/COPYING"]),
-    ("MoltenVK", "1.4.2", "Apache-2.0", "https://github.com/KhronosGroup/MoltenVK",
+    ("MoltenVK", "main " + MOLTENVK_COMMIT[:12], "Apache-2.0", "https://github.com/KhronosGroup/MoltenVK",
      "MoltenVK.framework", [MOLTENVK / "LICENSE"]),
     ("SPIRV-Cross", revision("SPIRV-Cross"), "Apache-2.0", "https://github.com/KhronosGroup/SPIRV-Cross",
      "linked into MoltenVK.framework", [MOLTENVK / "External/SPIRV-Cross/LICENSE"]),
@@ -90,8 +132,9 @@ COMPONENTS = [
      [MOLTENVK / "External/SPIRV-Tools/external/spirv-headers/LICENSE"]),
     ("cereal", revision("cereal"), "BSD-3-Clause", "https://github.com/USCiLab/cereal",
      "compiled into MoltenVK.framework", [MOLTENVK / "External/cereal/LICENSE"]),
-    ("Vulkan-Headers", both("Vulkan-Headers"), "Apache-2.0 OR MIT", "https://github.com/KhronosGroup/Vulkan-Headers",
-     "compiled into MoltenVK.framework and the GLESv2 framework",
+    ("Vulkan-Headers", both("Vulkan-Headers") + ", and " + MESA_VERSION + " in KosmicKrisp",
+     "Apache-2.0 OR MIT", "https://github.com/KhronosGroup/Vulkan-Headers",
+     "compiled into MoltenVK.framework, the GLESv2 framework and KosmicKrisp.framework",
      [MOLTENVK / "External/Vulkan-Headers/LICENSE.md", ANGLE / "third_party/vulkan-headers/src/LICENSES/Apache-2.0.txt"]),
     ("ANGLE", "9addc29", "BSD-3-Clause", "https://chromium.googlesource.com/angle/angle",
      "the EGL and GLESv2 frameworks, built with one patch", [ANGLE / "LICENSE"]),
@@ -108,8 +151,27 @@ COMPONENTS = [
      "linked into the GLESv2 framework", [ANGLE / "third_party/zlib/LICENSE"]),
     ("libepoxy", "1.5.10", "MIT", "https://github.com/anholt/libepoxy",
      "epoxy.framework, built with one patch", [DEPS / "src/libepoxy-1.5.10/COPYING"]),
-    ("virglrenderer", "1.3.0", "MIT", "https://gitlab.freedesktop.org/virgl/virglrenderer",
-     "virglrenderer.1.framework, built with three patches", [DEPS / "src/virglrenderer-1.3.0/COPYING"]),
+    ("virglrenderer", "main " + VIRGL_COMMIT[:12], "MIT", "https://gitlab.freedesktop.org/virgl/virglrenderer",
+     "virglrenderer.1.framework, built with " + patches("build-virgl.sh"),
+     [at_commit(VIRGL, VIRGL_COMMIT, "COPYING")]),
+    ("KosmicKrisp (Mesa)", "main " + MESA_COMMIT[:12], "MIT", "https://gitlab.freedesktop.org/mesa/mesa",
+     "KosmicKrisp.framework, Venus's Vulkan driver, built with " + patches("build-kk.sh"),
+     [at_commit(MESA, MESA_COMMIT, "licenses/MIT")]),
+    # What KosmicKrisp compiles in that Mesa carries under other licenses, as
+    # the SPDX lines and headers of the files in its build say.
+    ("BLAKE3", "1.8.2, " + MESA_VERSION, "CC0-1.0 OR Apache-2.0", "https://github.com/BLAKE3-team/BLAKE3",
+     "compiled into KosmicKrisp.framework", [at_commit(MESA, MESA_COMMIT, "licenses/Apache-2.0")]),
+    ("Berkeley SoftFloat", "3e, " + MESA_VERSION, "BSD-3-Clause", "http://www.jhauser.us/arithmetic/SoftFloat.html",
+     "compiled into KosmicKrisp.framework", [header_license(MESA, MESA_COMMIT, "src/util/softfloat.c")]),
+    ("xxHash", MESA_VERSION, "BSD-2-Clause", "https://github.com/Cyan4973/xxHash",
+     "compiled into KosmicKrisp.framework", [header_license(MESA, MESA_COMMIT, "src/util/xxhash.h")]),
+    ("C11 threads emulation", MESA_VERSION, "BSL-1.0", "https://github.com/yohhoy/threads.h",
+     "compiled into KosmicKrisp.framework", [at_commit(MESA, MESA_COMMIT, "licenses/BSL-1.0")]),
+    ("Khronos API headers (SPIR-V, OpenGL ES)", MESA_VERSION, "MIT (Khronos) AND Apache-2.0",
+     "https://github.com/KhronosGroup/SPIRV-Headers",
+     "compiled into KosmicKrisp.framework",
+     [header_license(MESA, MESA_COMMIT, "src/compiler/spirv/spirv.h"),
+      at_commit(MESA, MESA_COMMIT, "licenses/Apache-2.0")]),
 ]
 
 RUST = [
