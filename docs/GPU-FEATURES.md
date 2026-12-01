@@ -411,6 +411,22 @@ frame sharing together, with VENUS.md's "Before shipping" list.
     run.
   - One install on iOS 18-25, if a device has it: KosmicKrisp.framework
     declares iOS 26.
+- **The Release build passes on the Duo, the iPad and the iPhone 16** (owner,
+  2026-11-30).
+- **Blender stays out of the images (owner, 2026-11-30).** It would add about
+  590 MB installed and 180 MB to the download, from Ubuntu 26.04's package
+  metadata: Blender and its data are 206 MB, and 143 libraries it links for
+  import, export and video (GDAL, OpenVDB, DCMTK, FFmpeg...) are the rest.
+  - Instead, a Blender page on crate's website, linked from the README, says
+    how to install it.
+  - The Ubuntu image only gets what makes that work: Mesa 26.2 and
+    `mesa-vulkan-drivers`, and the FIFO-present setting Blender needs under
+    GNOME.
+  - Ubuntu 26.04 still ships Mesa 26.0.8 (26.2.4 is in -proposed). The
+    stock image has no Vulkan driver at all, so Venus breaks nothing there.
+    But `apt install blender` brings `mesa-vulkan-drivers` 26.0 through
+    Recommends, whose Venus device can't draw to a window, as on Debian.
+    So the image needs Mesa 26.2 before the Blender page applies.
 - CI that builds KosmicKrisp from a pinned Mesa commit, next to VENUS.md
   item 6.
 - THIRD_PARTY_NOTICES: Mesa is MIT.
