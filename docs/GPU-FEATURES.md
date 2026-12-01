@@ -340,6 +340,25 @@ place. No CPU copy.
   scanout yet, so a compositor that does (wlroots, labwc) is untested.
 - **On the Duo and the iPhone 16:** Blender orbits smoothly from its icon,
   and vkcube's frames all arrive as dma-bufs (none through wl_shm).
+- **X11 froze the desktop, fixed (iPad, Arch Xfce, 2026-11-30).**
+  - What happened: the first vkcube on Xorg left the screen frozen for good.
+    vkcube had drawn its frames, but Xorg's GL context was dead.
+  - Why: Mesa's X11 WSI thinks Xorg is on another GPU, because its same-GPU
+    check knows only PCI and crate's virtio-gpu is on the platform bus.
+    So the prime blit asks for memory that isn't device-local, a
+    host-visible type. Shared memory can't be mapped, so the buffer's
+    resource was never made, and Xorg's import of it stopped Xorg's
+    context.
+  - Fix (virglrenderer-metal-share.patch): what the guest makes for
+    dma-buf export is offered no host-visible type, and exporting one
+    fails at allocation, where the app sees the error. Wayland was
+    already on the device-local type.
+  - After the fix: vkcube at 60 fps with FIFO and about 294 with mailbox
+    or immediate (Xorg 5-8% of a core), SuperTuxKart at 114 fps, and the
+    desktop alive throughout.
+  - Ubuntu GNOME with the fix (iPad), as before: vkcube's frames all
+    dma-bufs, SuperTuxKart at 112 fps, Blender 17 ms per redraw in Solid
+    and 22 in Material Preview.
 - **Left:** labwc fullscreen; a Vulkan app importing a shared dma-buf
   (offered as export only, and refused cleanly).
 
@@ -361,6 +380,19 @@ frame sharing together, with VENUS.md's "Before shipping" list.
     don't install.
   - So a guest without Mesa 26.2 needs the app to fall back to virgl, or
     the image needs a newer Mesa.
+- **Arch passes with `vulkan-virtio` (iPad, 2026-11-30).**
+  - Stock Arch (Mesa 26.2.6) has no Vulkan driver at all, so both
+    desktops behave as with virgl alone.
+  - After `pacman -Syu` and `vulkan-virtio` (Mesa 26.3.1):
+    - KDE on Wayland: vkcube at 60/s with FIFO and about 1,300/s with
+      mailbox, every frame a dma-buf; SuperTuxKart at 114 fps.
+    - Xfce on X11: the same after the X11 fix above.
+  - Arch Linux ARM doesn't package Blender, which passed on Ubuntu on all
+    three devices.
+  - KDE throttles windows behind its lock screen to about 18 frames a
+    second. Check `org.freedesktop.ScreenSaver.GetActive` before
+    measuring.
+  - Images: add `vulkan-virtio` to the Arch images.
 - **Debian runs without Venus (owner, 2026-11-29).** Measured on the iPad:
   stock Debian 13 KDE draws its desktop fine with Venus on, but its Venus
   device has no swapchain, so a windowed Vulkan app picks it and fails
