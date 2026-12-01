@@ -413,6 +413,29 @@ frame sharing together, with VENUS.md's "Before shipping" list.
     declares iOS 26.
 - **The Release build passes on the Duo, the iPad and the iPhone 16** (owner,
   2026-11-30).
+- **A host crash on KDE, found by the local image tests (Mac, 2026-11-30),
+  fixed (23dd965).**
+  - vkcube under KWin picks a 10-bit format about half the time. With
+    XRGB2101010, frame sharing gave ANGLE Vulkan's A2R10G10B10 (Metal's
+    BGR10A2), which ANGLE's GL can't texture from. The bind failed with
+    GL_INVALID_ENUM, and acquiring the empty texture crashed crate-run
+    inside ANGLE.
+  - It predates the review fixes (A/B: 1 crash in 3 runs before, 2 in 3
+    after). The iPad's earlier KDE run picked the other 10-bit order.
+  - Now the image is given to ANGLE as RGB10_A2
+    (EGL_TEXTURE_INTERNAL_FORMAT_ANGLE), Vulkan still reading the memory in
+    its own order, and an image ANGLE refuses fails the import instead.
+  - Arch KDE: 5 runs out of 5 pass on the Mac, colours right.
+- **The images build and boot locally (Mac, crate-run on hvf with Venus on
+  KosmicKrisp):**
+  - Ubuntu GNOME: Mesa 26.2.4 and libdrm 2.4.134 from -proposed (libdrm
+    had to join Mesa in the pin). Venus, vkcube at 60 fps, all 6 buffers
+    dma-bufs.
+  - Arch KDE: Venus, vkcube at 60 fps.
+  - Arch Xfce: Venus, vkcube on X11 at 60 fps.
+  - Found on the way: Arch Xfce's autologin never worked. The build deleted
+    the PAM line that skips the password, so LightDM's autologin always
+    failed. Fixed in the images branch (4cdf956) and checked on the guest.
 - **Blender stays out of the images (owner, 2026-11-30).** It would add about
   590 MB installed and 180 MB to the download, from Ubuntu 26.04's package
   metadata: Blender and its data are 206 MB, and 143 libraries it links for
