@@ -4,7 +4,7 @@
 
 import SwiftUI
 
-/// JIT, memory, logs and the licenses.
+/// JIT, memory, graphics, logs and the licenses.
 struct SettingsScreen: View {
     @Environment(JITSession.self) private var jit
 
@@ -13,6 +13,7 @@ struct SettingsScreen: View {
     @AppStorage(SettingsKey.codeRegionMB) private var codeRegionMB = CodeRegion.standard
     @AppStorage(SettingsKey.logsEnabled) private var logsEnabled = true
     @AppStorage(SettingsKey.logsTrackMemory) private var trackMemory = true
+    @AppStorage(SettingsKey.vulkanDriver) private var vulkanDriver = VulkanDriver.kosmicKrisp.rawValue
 
     @State private var memory = MemoryReport()
     @State private var logURL: URL?
@@ -23,6 +24,7 @@ struct SettingsScreen: View {
             Form {
                 jitSection
                 memorySection
+                graphicsSection
                 logsSection
                 aboutSection
             }
@@ -163,6 +165,30 @@ struct SettingsScreen: View {
         while !Task.isCancelled {
             withAnimation { memory = MemoryReport() }
             try? await Task.sleep(for: .seconds(3))
+        }
+    }
+
+    // MARK: - Graphics
+
+    /// KosmicKrisp, unless this build lacks it or the GPU can't run it.
+    private var graphicsSection: some View {
+        let available = VulkanDriver.kosmicKrispPath != nil && VulkanDriver.gpuRunsKosmicKrisp
+        return Section {
+            if available {
+                Picker("Vulkan driver", selection: $vulkanDriver) {
+                    ForEach(VulkanDriver.allCases) { driver in
+                        Text(driver.name).tag(driver.rawValue)
+                    }
+                }
+            } else {
+                LabeledContent("Vulkan driver", value: VulkanDriver.moltenVK.name)
+            }
+        } header: {
+            Text("Graphics")
+        } footer: {
+            Text(available
+                 ? "What runs the VMs' Vulkan apps on the GPU. KosmicKrisp runs more of them, Blender among them, and hands their frames straight to the desktop. MoltenVK is there in case an app misbehaves on KosmicKrisp. A change applies the next time crate opens."
+                 : "The VMs' Vulkan apps run on MoltenVK: KosmicKrisp needs a GPU with Metal 4.")
         }
     }
 

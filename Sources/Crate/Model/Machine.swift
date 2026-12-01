@@ -26,6 +26,10 @@ struct Machine: Identifiable, Codable, Hashable {
     /// The kernel command line its image boots with; nil for one put on by
     /// hand, which gets MachineRunner's own.
     var cmdline: String?
+    /// Whether the guest's Vulkan runs on the iPhone's GPU (Venus), beside its
+    /// OpenGL. Set from the image at install; nil, from before there was the
+    /// choice, goes by the image (`venusByDefault`).
+    var venus: Bool?
     /// On iPhone Duo in landscape, the desktop runs on under the side bar to
     /// the screen's edge. Nil, from before there was the choice, is on.
     var fullWidthInLandscape: Bool?
@@ -34,6 +38,16 @@ struct Machine: Identifiable, Codable, Hashable {
     var previewDate: Date?
 
     var isFullWidthInLandscape: Bool { fullWidthInLandscape ?? true }
+
+    var usesVenus: Bool { venus ?? Self.venusByDefault(imageID: imageID) }
+
+    /// For an image whose catalog entry doesn't say: on, except for Debian 13.
+    /// Its Mesa (25.0) offers a Venus device that can't draw to a window, so
+    /// a Vulkan app picks it and fails where, without Venus, it would draw on
+    /// the CPU. Its desktop draws through OpenGL either way.
+    static func venusByDefault(imageID: String?) -> Bool {
+        !["debian-kde", "debian-xfce"].contains(imageID)
+    }
 
     var distribution: Distribution { .named(distributionID) }
     var name: String { distribution.name }

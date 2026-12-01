@@ -24,6 +24,10 @@ struct CatalogImage: Identifiable, Hashable, Decodable {
     /// cloud-init vendor-data for the image, `{{user}}` standing for the
     /// owner's name: what its desktop needs for them, such as autologin.
     let vendorData: String?
+    /// Whether its Vulkan should run on the GPU (Venus): false when the
+    /// image's Mesa can't use it well. Missing, the app decides by the
+    /// image's id (`Machine.venusByDefault`).
+    let venus: Bool?
 
     /// A file in the release, checked against its SHA-256.
     struct File: Hashable, Decodable {
@@ -67,7 +71,8 @@ struct CatalogImage: Identifiable, Hashable, Decodable {
                 cpuCount: 4, memoryGB: memoryGB, diskGB: diskGB,
                 diskUsedGB: Double(disk.size) / 1e9,
                 desktop: desktop, display: "1280 × 800",
-                imageID: id, cmdline: cmdline)
+                imageID: id, cmdline: cmdline,
+                venus: venus ?? Machine.venusByDefault(imageID: id))
     }
 }
 

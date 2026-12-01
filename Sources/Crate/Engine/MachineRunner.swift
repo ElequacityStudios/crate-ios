@@ -138,6 +138,7 @@ final class MachineRunner {
         let seed: String?
         let commandLine: String
         let displayModes: [crate_display_mode]
+        let gpu: crate_gpu
 
         init(vm: Machine, files: GuestFiles, display: DisplayBridge) {
             // A core left for the app and iOS.
@@ -149,6 +150,7 @@ final class MachineRunner {
             seed = FileManager.default.fileExists(atPath: files.seed.path) ? files.seed.path : nil
             commandLine = vm.cmdline ?? Self.commandLine
             displayModes = display.modes(after: Self.modes(preferring: vm.display))
+            gpu = Self.gpu(venus: vm.usesVenus)
         }
 
         /// The VM's own display size first ("1280 × 800"), then a few others
@@ -198,16 +200,19 @@ final class MachineRunner {
 
         /// 3D on an iPhone, where the app embeds virglrenderer, ANGLE and
         /// MoltenVK (Scripts/build-virgl.sh and the rest): the guest's OpenGL
-        /// through virgl, and its Vulkan through Venus. crate falls back to
-        /// virgl alone if Venus doesn't start, and to 2D if virgl doesn't,
-        /// saying so in the log. The Simulator has none of them. The launch
-        /// argument `--gpu=virgl` leaves Venus out, to compare the two.
-        #if targetEnvironment(simulator)
-        static let gpu = CRATE_GPU_2D
-        #else
-        static let gpu = ProcessInfo.processInfo.arguments.contains("--gpu=virgl")
-            ? CRATE_GPU_VIRGL : CRATE_GPU_VENUS
-        #endif
+        /// through virgl, and its Vulkan through Venus unless the VM has it
+        /// off. crate falls back to virgl alone if Venus doesn't start, and to
+        /// 2D if virgl doesn't, saying so in the log. The Simulator has none
+        /// of them. The launch argument `--gpu=virgl` leaves Venus out for
+        /// every VM, to compare the two.
+        static func gpu(venus: Bool) -> crate_gpu {
+            #if targetEnvironment(simulator)
+            CRATE_GPU_2D
+            #else
+            venus && !ProcessInfo.processInfo.arguments.contains("--gpu=virgl")
+                ? CRATE_GPU_VENUS : CRATE_GPU_VIRGL
+            #endif
+        }
     }
 
     private enum Created {
@@ -248,7 +253,7 @@ final class MachineRunner {
             {
                 var callbacks = display.callbacks
                 var index: UInt32 = 0
-                if let failure = check(crate_config_add_display(config, Settings.gpu, &callbacks, &index), "the display") {
+                if let failure = check(crate_config_add_display(config, settings.gpu, &callbacks, &index), "the display") {
                     return failure
                 }
                 let modes = settings.displayModes

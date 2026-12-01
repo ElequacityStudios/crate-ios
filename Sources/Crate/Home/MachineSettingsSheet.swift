@@ -4,8 +4,8 @@
 
 import SwiftUI
 
-/// One VM's settings, from its card's menu: its memory, and on iPhone Duo how
-/// its screen sits.
+/// One VM's settings, from its card's menu: its memory, whether its Vulkan
+/// uses the GPU, and on iPhone Duo how its screen sits.
 struct MachineSettingsSheet: View {
     let machine: Machine
 
@@ -29,6 +29,14 @@ struct MachineSettingsSheet: View {
                     Text("Memory Limit")
                 } footer: {
                     Text(memoryFooter)
+                }
+
+                Section {
+                    Toggle("Vulkan on the GPU", isOn: venus)
+                } header: {
+                    Text("Graphics")
+                } footer: {
+                    Text(venusFooter)
                 }
 
                 if hasHinge {
@@ -74,6 +82,26 @@ struct MachineSettingsSheet: View {
             set: { gb in
                 var changed = current
                 changed.memoryGB = gb
+                store.update(changed)
+            })
+    }
+
+    // MARK: - Graphics
+
+    private var venusFooter: String {
+        var text = "Vulkan apps in the VM, such as games and Blender, draw on the GPU. Off, they draw on the CPU, much more slowly. The desktop uses the GPU either way. A change applies the next time the VM starts."
+        if !Machine.venusByDefault(imageID: current.imageID) {
+            text += " It starts off for Debian 13, whose Vulkan can't show a window this way."
+        }
+        return text
+    }
+
+    private var venus: Binding<Bool> {
+        Binding(
+            get: { current.usesVenus },
+            set: { on in
+                var changed = current
+                changed.venus = on
                 store.update(changed)
             })
     }

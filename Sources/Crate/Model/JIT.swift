@@ -33,6 +33,8 @@ enum SettingsKey {
     /// memory while a VM runs. Both on unless turned off.
     static let logsEnabled = "logs.enabled"
     static let logsTrackMemory = "logs.trackMemory"
+    /// Settings > Graphics: what runs the guests' Vulkan (VulkanDriver).
+    static let vulkanDriver = "gpu.vulkanDriver"
 
     /// Debug builds: pretend JIT is on (see `JITSession.previewOn`).
     static let previewJIT = "preview.jitOn"
