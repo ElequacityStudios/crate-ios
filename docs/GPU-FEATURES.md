@@ -425,7 +425,8 @@ frame sharing together, with VENUS.md's "Before shipping" list.
   - Now the image is given to ANGLE as RGB10_A2
     (EGL_TEXTURE_INTERNAL_FORMAT_ANGLE), Vulkan still reading the memory in
     its own order, and an image ANGLE refuses fails the import instead.
-  - Arch KDE: 5 runs out of 5 pass on the Mac, colours right.
+  - Arch KDE: 5 runs out of 5 pass on the Mac, colours right. On the iPad, 12
+    runs out of 12, 6 of them with XRGB2101010, every frame a dma-buf.
 - **The images build and boot locally (Mac, crate-run on hvf with Venus on
   KosmicKrisp):**
   - Ubuntu GNOME: Mesa 26.2.4 and libdrm 2.4.134 from -proposed (libdrm
