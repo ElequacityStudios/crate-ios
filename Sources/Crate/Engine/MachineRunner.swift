@@ -33,6 +33,8 @@ final class MachineRunner {
     let console = ConsoleBridge()
     let display = DisplayBridge()
     private var machine: OpaquePointer?
+    /// A donated mapping borrowed by crate until the machine is freed.
+    private var donorRAM: (address: UnsafeMutableRawPointer, bytes: Int)?
     /// What the VM was started from, to start it again when its guest
     /// restarts (`stopped`).
     private var current: (vm: Machine, region: crate_code_region)?
@@ -94,6 +96,7 @@ final class MachineRunner {
             display.detach()
             crate_machine_free(old)
             machine = nil
+            releaseDonorRAM()
         }
         // Set before the checks, so a VM that can't start shows why on its
         // screen (MachineScreen shows this runner's phase only for its VM).
@@ -115,7 +118,7 @@ final class MachineRunner {
         if !restart { console.reset() }
         display.reset()
         let settings = Settings(vm: vm, files: files, display: display)
-        AppLog.write("vm: starting \(vm.name): \(settings.cpus) CPUs, \(settings.memoryMiB) MiB, "
+        AppLog.write("vm: starting \(vm.name): \(settings.cpus) CPUs, \(settings.requestedMemoryMiB) MiB requested, "
                      + "code \(region.size >> 20) MiB; \(settings.commandLine)")
         let console = self.console
         let display = self.display
@@ -125,14 +128,16 @@ final class MachineRunner {
             let result = Self.create(settings, region: region, console: console, display: display, context: context)
             await MainActor.run {
                 switch result {
-                case .success(let made) where self.stopRequested:
+                case .success(let made, let donorAddress, let donorBytes) where self.stopRequested:
                     // Stopped while it was being made: it never starts.
                     self.stopRequested = false
                     crate_machine_free(made)
+                    if let donorAddress { crate_donor_memory_free(donorAddress, donorBytes) }
                     AppLog.write("vm: stopped while it was being created")
                     self.phase = .stopped("The VM was stopped.")
-                case .success(let made):
+                case .success(let made, let donorAddress, let donorBytes):
                     self.machine = made
+                    if let donorAddress { self.donorRAM = (donorAddress, donorBytes) }
                     console.attach(machine: made)
                     display.attach(machine: made)
                     if crate_machine_start(made) == CRATE_OK {
@@ -150,6 +155,7 @@ final class MachineRunner {
                         display.detach()
                         crate_machine_free(made)
                         self.machine = nil
+                        self.releaseDonorRAM()
                         self.phase = .failed("crate couldn't start the VM: \(error).")
                     }
                 case .failure(let message):
@@ -187,6 +193,7 @@ final class MachineRunner {
     nonisolated private struct Settings: Sendable {
         let cpus: Int
         let memoryMiB: Int
+        let requestedMemoryMiB: Int
         let kernel: String
         let initrd: String
         let disk: String
@@ -199,6 +206,7 @@ final class MachineRunner {
         init(vm: Machine, files: GuestFiles, display: DisplayBridge) {
             // A core left for the app and iOS.
             cpus = max(1, min(vm.cpuCount, ProcessInfo.processInfo.activeProcessorCount - 1))
+            requestedMemoryMiB = min(max(vm.memoryGB, 1), 63) * 1024
             memoryMiB = Self.memory(askedGB: vm.memoryGB)
             kernel = files.kernel.path
             initrd = files.initrd.path
@@ -272,7 +280,7 @@ final class MachineRunner {
     }
 
     private enum Created {
-        case success(OpaquePointer)
+        case success(OpaquePointer, UnsafeMutableRawPointer?, Int)
         case failure(String)
     }
 
@@ -281,13 +289,31 @@ final class MachineRunner {
                                            context: UnsafeMutableRawPointer) -> Created {
         guard let config = crate_config_new("virt") else { return .failure("crate doesn't know the virt board.") }
         defer { crate_config_free(config) }
+        let donorBytes = settings.requestedMemoryMiB << 20
+        let donorAddress = crate_donor_memory_create(donorBytes)
+        let memoryMiB = donorAddress == nil ? settings.memoryMiB : settings.requestedMemoryMiB
+        var keepDonor = false
+        defer {
+            if !keepDonor, let donorAddress {
+                crate_donor_memory_free(donorAddress, donorBytes)
+            }
+        }
+        if donorAddress == nil {
+            AppLog.write("vm: memory donor unavailable; using the in-process \(memoryMiB) MiB limit")
+        } else {
+            AppLog.write("vm: memory donor supplied \(memoryMiB) MiB")
+        }
         func check(_ status: crate_status, _ what: String) -> String? {
             status == CRATE_OK ? nil : "crate refused \(what): \(String(cString: crate_last_error()))."
         }
         let steps: [() -> String?] = [
             { check(crate_config_set_cpu_backend(config, CRATE_CPU_JIT), "the CPU backend") },
             { check(crate_config_set_cpus(config, UInt32(settings.cpus)), "\(settings.cpus) CPUs") },
-            { check(crate_config_set_memory(config, UInt64(settings.memoryMiB) << 20), "\(settings.memoryMiB) MiB of memory") },
+            { check(crate_config_set_memory(config, UInt64(memoryMiB) << 20), "\(memoryMiB) MiB of memory") },
+            {
+                guard let donorAddress else { return nil }
+                return check(crate_config_set_ram_region(config, donorAddress, donorBytes), "donated guest RAM")
+            },
             { check(crate_config_set_jit_region(config, region.executable, region.writable, region.size), "the code region") },
             { check(crate_config_set_kernel(config, settings.kernel), "the kernel") },
             { check(crate_config_set_initrd(config, settings.initrd), "the initrd") },
@@ -331,7 +357,14 @@ final class MachineRunner {
         var made: OpaquePointer?
         if let failure = check(crate_machine_create(config, &made), "to create the VM") { return .failure(failure) }
         guard let made else { return .failure("crate made no VM.") }
-        return .success(made)
+        keepDonor = true
+        return .success(made, donorAddress, donorBytes)
+    }
+
+    private func releaseDonorRAM() {
+        guard let donorRAM else { return }
+        crate_donor_memory_free(donorRAM.address, donorRAM.bytes)
+        self.donorRAM = nil
     }
 
     private func stopped(_ reason: crate_stop_reason, error: String?) {
@@ -355,6 +388,7 @@ final class MachineRunner {
         if let machine {
             crate_machine_free(machine)
             self.machine = nil
+            releaseDonorRAM()
             AppLog.write("vm: freed, footprint \(MemoryReport().footprint >> 20) MiB")
         }
         // The guest asked to restart, as a reboot does: the same VM starts
