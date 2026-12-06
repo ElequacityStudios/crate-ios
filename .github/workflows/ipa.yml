@@ -41,7 +41,8 @@ jobs:
         run: |
           Scripts/fetch-frameworks.sh
           Scripts/fetch-stikjit.sh
-          Scripts/fetch-crate.sh
+          git clone --depth 1 --branch memory-donor https://github.com/ElequacityStudios/crate.git "$RUNNER_TEMP/crate"
+          CRATE_DIR="$RUNNER_TEMP/crate" Scripts/build-crate.sh
       - name: Build
         run: |
           Scripts/build-ipa.sh "$RUNNER_TEMP/out/crate-unsigned.ipa"
