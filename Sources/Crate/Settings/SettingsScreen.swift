@@ -16,6 +16,7 @@ struct SettingsScreen: View {
     @AppStorage(SettingsKey.vulkanDriver) private var vulkanDriver = VulkanDriver.kosmicKrisp.rawValue
 
     @State private var memory = MemoryReport()
+    @State private var donorStatus = DonorMemoryStatus.shared
     @State private var logURL: URL?
     @ScaledMetric(relativeTo: .body) private var statusDotSize = 9
 
@@ -133,6 +134,10 @@ struct SettingsScreen: View {
         Section {
             LabeledContent("Increased limit",
                            value: memory.hasIncreasedLimit ? "Yes" : "No")
+            LabeledContent("Memory Donor", value: donorStatus.title)
+            Text(donorStatus.detail)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
             LabeledContent("Memory limit") {
                 Text(memory.limit.map { Format.memory($0) } ?? "Not reported")
                     .monospacedDigit()
