@@ -9,6 +9,7 @@
 name: ipa
 on:
   push:
+    branches: [memory-donor]
     tags: ['v*']
   workflow_dispatch:
 
