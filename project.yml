@@ -24,6 +24,8 @@ targets:
         excludes:
           - Info.plist
           - Crate.entitlements
+          - MemoryHost-Info.plist
+          - MemoryHost.entitlements
       # Settings > Acknowledgements shows them.
       - path: LICENSE
         buildPhase: resources
