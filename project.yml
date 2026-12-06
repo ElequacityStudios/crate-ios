@@ -81,6 +81,7 @@ targets:
           - audio
     dependencies:
       - target: CrateJITHelper
+      - target: CrateMemoryHost
       # idevice, built from source by Scripts/build-idevice.sh: pairing on the iPhone.
       - framework: Frameworks/IDevice.xcframework
         embed: false
@@ -207,6 +208,37 @@ targets:
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]: $(PROJECT_DIR)/Frameworks/StikJIT.xcframework/ios-arm64
         OTHER_LDFLAGS[sdk=iphoneos*]: -framework StikJIT
+        CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]: NO
+        CODE_SIGNING_REQUIRED[sdk=iphonesimulator*]: NO
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+
+  # Memory donor: an app-type extension that creates a named Mach memory
+  # object, passes its memory entry to the app, then exits so its pages are
+  # not charged to the VM process's physical footprint.
+  CrateMemoryHost:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Sources/MemoryHost
+    info:
+      path: Resources/MemoryHost-Info.plist
+      properties:
+        CFBundleIdentifier: com.amendez.crate.MemoryHost
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+    entitlements:
+      path: Resources/MemoryHost.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.amendez.crate.MemoryHost
+        DEVELOPMENT_TEAM: L29MY952CB
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY[sdk=iphoneos*]: Apple Development
+        MARKETING_VERSION: "0.2.1"
+        CURRENT_PROJECT_VERSION: "8"
+        SWIFT_VERSION: "5.0"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]: NO
         CODE_SIGNING_REQUIRED[sdk=iphonesimulator*]: NO
         EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
