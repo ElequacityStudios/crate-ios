@@ -225,9 +225,20 @@ targets:
     info:
       path: Resources/MemoryHost-Info.plist
       properties:
-        CFBundleIdentifier: com.amendez.crate.MemoryHost
+        CFBundleDisplayName: crate Memory Host
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.ar.viewer
+          NSExtensionPrincipalClass: CrateMemoryHostHandler
+          NSExtensionContextClass: NSExtensionContext
+          NSExtensionContextHostClass: NSExtensionContext
+          NSExtensionAttributes:
+            NSExtensionActivationRule: FALSEPREDICATE
+        XPCService:
+          ServiceType: Application
+          _MultipleInstances: true
+          _ProcessType: App
     entitlements:
       path: Resources/MemoryHost.entitlements
     settings:
