@@ -84,6 +84,7 @@ targets:
     dependencies:
       - target: CrateJITHelper
       - target: CrateMemoryHost
+        embed: true
       # idevice, built from source by Scripts/build-idevice.sh: pairing on the iPhone.
       - framework: Frameworks/IDevice.xcframework
         embed: false
