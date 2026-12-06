@@ -33,6 +33,10 @@ jobs:
               echo "tag $GITHUB_REF_NAME, but project.yml says $versions" >&2; exit 1; }
       - run: sudo xcode-select -s /Applications/Xcode_27.1.app
       - run: brew install xcodegen
+      - name: Install Rust
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Frameworks
         env:
           # For gh, checking each pinned release's attestation.
