@@ -50,14 +50,39 @@ static BOOL wait_for(dispatch_semaphore_t semaphore, int64_t nanoseconds) {
 void *crate_donor_memory_create(size_t bytes) {
     @autoreleasepool {
         if (bytes == 0 || bytes % (16 * 1024) != 0) return NULL;
-        NSString *identifier =
-            [NSBundle.mainBundle.bundleIdentifier stringByAppendingString:@".MemoryHost"];
+        // Do not derive the extension identifier from mainBundle: in
+        // LiveContainer that can be the container's dynamic bundle identifier,
+        // not the embedded Crate app's identifier. Resolve the actual .appex
+        // bundle that was embedded in this app instead.
+        NSString *identifier = nil;
+        NSURL *pluginsURL = NSBundle.mainBundle.builtInPlugInsURL;
+        NSArray<NSURL *> *plugins = pluginsURL
+            ? [[NSFileManager defaultManager] contentsOfDirectoryAtURL:pluginsURL
+                                            includingPropertiesForKeys:nil
+                                                               options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                                 error:nil]
+            : @[];
+        for (NSURL *url in plugins) {
+            if (![url.pathExtension isEqualToString:@"appex"]) continue;
+            NSBundle *bundle = [NSBundle bundleWithURL:url];
+            NSString *candidate = bundle.bundleIdentifier;
+            if ([candidate hasSuffix:@".MemoryHost"]) {
+                identifier = candidate;
+                break;
+            }
+        }
+        if (!identifier) {
+            NSLog(@"[crate-memory] no embedded .appex ending in .MemoryHost under %@",
+                  pluginsURL.path ?: @"(no PlugIns directory)");
+            return NULL;
+        }
+
         Class<CrateNSExtensionClass> cls =
             (Class<CrateNSExtensionClass>)NSClassFromString(@"NSExtension");
         id<CrateNSExtension> extension =
             [cls extensionWithIdentifier:identifier error:nil];
         if (!extension) {
-            NSLog(@"[crate-memory] cannot find extension %@", identifier);
+            NSLog(@"[crate-memory] cannot find embedded extension %@", identifier);
             return NULL;
         }
 
