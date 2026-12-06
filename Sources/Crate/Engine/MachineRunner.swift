@@ -206,7 +206,11 @@ final class MachineRunner {
         init(vm: Machine, files: GuestFiles, display: DisplayBridge) {
             // A core left for the app and iOS.
             cpus = max(1, min(vm.cpuCount, ProcessInfo.processInfo.activeProcessorCount - 1))
-            requestedMemoryMiB = min(max(vm.memoryGB, 1), 63) * 1024
+            let physicalMiB = Int(ProcessInfo.processInfo.physicalMemory >> 20)
+            // Donor RAM is no longer charged to this process's footprint, but
+            // it still consumes physical memory. Leave 2 GiB for iOS and the app.
+            let physicalBudgetMiB = max(1024, physicalMiB - 2048)
+            requestedMemoryMiB = min(min(max(vm.memoryGB, 1), 63) * 1024, physicalBudgetMiB)
             memoryMiB = Self.memory(askedGB: vm.memoryGB)
             kernel = files.kernel.path
             initrd = files.initrd.path
