@@ -115,6 +115,7 @@ final class MachineRunner {
         phase = .starting
         current = (vm, region)
         startedAt = .now
+        DonorMemoryStatus.shared.begin()
         if !restart { console.reset() }
         display.reset()
         let settings = Settings(vm: vm, files: files, display: display)
@@ -132,12 +133,22 @@ final class MachineRunner {
                     // Stopped while it was being made: it never starts.
                     self.stopRequested = false
                     crate_machine_free(made)
-                    if let donorAddress { crate_donor_memory_free(donorAddress, donorBytes) }
+                    if let donorAddress {
+                        crate_donor_memory_free(donorAddress, donorBytes)
+                        DonorMemoryStatus.shared.released(bytes: donorBytes)
+                    } else {
+                        DonorMemoryStatus.shared.unavailable()
+                    }
                     AppLog.write("vm: stopped while it was being created")
                     self.phase = .stopped("The VM was stopped.")
                 case .success(let made, let donorAddress, let donorBytes):
                     self.machine = made
-                    if let donorAddress { self.donorRAM = (donorAddress, donorBytes) }
+                    if let donorAddress {
+                        self.donorRAM = (donorAddress, donorBytes)
+                        DonorMemoryStatus.shared.active(bytes: donorBytes)
+                    } else {
+                        DonorMemoryStatus.shared.unavailable()
+                    }
                     console.attach(machine: made)
                     display.attach(machine: made)
                     if crate_machine_start(made) == CRATE_OK {
@@ -156,9 +167,11 @@ final class MachineRunner {
                         crate_machine_free(made)
                         self.machine = nil
                         self.releaseDonorRAM()
+                        DonorMemoryStatus.shared.failed()
                         self.phase = .failed("crate couldn't start the VM: \(error).")
                     }
                 case .failure(let message):
+                    DonorMemoryStatus.shared.failed()
                     AppLog.write("vm: \(message)")
                     // Stopped meanwhile, it goes back to Home rather than
                     // saying why it couldn't start.
@@ -392,7 +405,9 @@ final class MachineRunner {
         if let machine {
             crate_machine_free(machine)
             self.machine = nil
+            let donatedBytes = donorRAM?.bytes
             releaseDonorRAM()
+            if let donatedBytes { DonorMemoryStatus.shared.released(bytes: donatedBytes) }
             AppLog.write("vm: freed, footprint \(MemoryReport().footprint >> 20) MiB")
         }
         // The guest asked to restart, as a reboot does: the same VM starts
