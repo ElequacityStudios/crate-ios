@@ -133,9 +133,12 @@ void *crate_donor_memory_create(size_t bytes) {
         BOOL replied = wait_for(exitReply, timeout);
         BOOL gone = wait_for(exited, timeout);
         if (!gone) {
-            int pid = [extension pidForRequestIdentifier:request];
-            [extension _kill:SIGKILL];
-            gone = wait_for(exited, 2 * NSEC_PER_SEC);
+            int pid = [extension respondsToSelector:@selector(pidForRequestIdentifier:)]
+                ? [extension pidForRequestIdentifier:request] : 0;
+            if ([extension respondsToSelector:@selector(_kill:)]) {
+                [extension _kill:SIGKILL];
+                gone = wait_for(exited, 2 * NSEC_PER_SEC);
+            }
             NSLog(@"[crate-memory] extension pid %d forced to exit: %@", pid,
                   gone ? @"exited" : @"no exit notification");
         }
