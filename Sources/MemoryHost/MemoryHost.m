@@ -53,8 +53,9 @@ static CrateMemoryHost *memoryServer;
 
 @implementation CrateMemoryHostHandler
 - (void)beginRequestWithExtensionContext:(NSExtensionContext *)context {
-    NSXPCListenerEndpoint *endpoint =
-        context.inputItems.firstObject.userInfo[@"endpoint"];
+    NSExtensionItem *input = context.inputItems.firstObject;
+    NSDictionary *userInfo = input.userInfo;
+    NSXPCListenerEndpoint *endpoint = userInfo[@"endpoint"];
     if (![endpoint isKindOfClass:NSXPCListenerEndpoint.class]) {
         NSLog(@"[crate-memory] request has no listener endpoint");
         return;
