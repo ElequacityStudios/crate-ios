@@ -33,8 +33,8 @@ final class DonorMemoryStatus {
         case .notTested: "Not tested this launch"
         case .checking: "Checking…"
         case .unavailable: "Unavailable"
-        case .active(let bytes): "Active · \(Format.memory(bytes))"
-        case .released(let bytes): "Released · \(Format.memory(bytes))"
+        case .active(let bytes): "Active · \(Format.memory(UInt64(max(bytes, 0))))"
+        case .released(let bytes): "Released · \(Format.memory(UInt64(max(bytes, 0))))"
         case .failed: "VM creation failed"
         }
     }
