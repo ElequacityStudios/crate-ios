@@ -13,7 +13,7 @@
 + (id)extensionWithIdentifier:(NSString *)identifier error:(NSError **)error;
 @end
 
-@protocol CrateNSExtension
+@protocol CrateNSExtension <NSObject>
 - (void)beginExtensionRequestWithInputItems:(NSArray *)items
                                  completion:(void (^)(NSUUID *identifier))completion;
 - (void)cancelExtensionRequestWithIdentifier:(NSUUID *)identifier;
