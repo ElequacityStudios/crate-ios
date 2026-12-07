@@ -143,9 +143,16 @@ struct SettingsScreen: View {
                     .monospacedDigit()
             }
             LabeledContent("Available memory") {
-                Text(memory.available.map { Format.memory($0, decimals: 2) } ?? "Not reported")
-                    .monospacedDigit()
-                    .contentTransition(.numericText())
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(memory.available.map { Format.memory($0, decimals: 2) } ?? "Not reported")
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                    if memory.donated > 0 {
+                        Text("Includes \(Format.memory(memory.donated)) donated to VM")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
             LabeledContent("Total memory") {
                 Text(Format.memory(memory.physical))
@@ -168,7 +175,7 @@ struct SettingsScreen: View {
     /// Re-reads the figures every few seconds while Settings is on screen.
     private func refreshMemory() async {
         while !Task.isCancelled {
-            withAnimation { memory = MemoryReport() }
+            withAnimation { memory = MemoryReport(donatedBytes: donorStatus.donatedBytes) }
             try? await Task.sleep(for: .seconds(3))
         }
     }
