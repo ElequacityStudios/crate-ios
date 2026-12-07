@@ -218,8 +218,8 @@ final class MachineRunner {
         let gpu: crate_gpu
 
         init(vm: Machine, files: GuestFiles, display: DisplayBridge) {
-            // A core left for the app and iOS.
-            cpus = max(1, min(vm.cpuCount, ProcessInfo.processInfo.activeProcessorCount - 1))
+            // iOS schedules guest and app threads across the available CPUs.
+            cpus = max(1, min(vm.cpuCount, MachineCPU.maximum))
             let physicalMiB = Int(ProcessInfo.processInfo.physicalMemory >> 20)
             // Donor RAM is no longer charged to this process's footprint, but
             // it still consumes physical memory. Leave 2 GiB for iOS and the app.
