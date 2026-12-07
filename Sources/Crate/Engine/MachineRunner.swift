@@ -311,7 +311,10 @@ final class MachineRunner {
         guard let config = crate_config_new("virt") else { return .failure("crate doesn't know the virt board.") }
         defer { crate_config_free(config) }
         let donorBytes = settings.requestedMemoryMiB << 20
-        let donorAddress = crate_donor_memory_create(donorBytes)
+        var donorFailure = [CChar](repeating: 0, count: 1024)
+        let donorAddress = donorFailure.withUnsafeMutableBufferPointer { buffer in
+            crate_donor_memory_create(donorBytes, buffer.baseAddress, buffer.count)
+        }
         let memoryMiB = donorAddress == nil ? settings.memoryMiB : settings.requestedMemoryMiB
         var keepDonor = false
         defer {
@@ -320,7 +323,13 @@ final class MachineRunner {
             }
         }
         if donorAddress == nil {
-            AppLog.write("vm: memory donor unavailable; using the in-process \(memoryMiB) MiB limit")
+            let reason = donorFailure.withUnsafeBufferPointer { buffer -> String in
+                guard let base = buffer.baseAddress, base.pointee != 0 else {
+                    return "no diagnostic was returned"
+                }
+                return String(cString: base)
+            }
+            AppLog.write("vm: memory donor unavailable: \(reason); using the in-process \(memoryMiB) MiB limit")
         } else {
             AppLog.write("vm: memory donor supplied \(memoryMiB) MiB")
         }
