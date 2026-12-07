@@ -58,6 +58,15 @@ struct Machine: Identifiable, Codable, Hashable {
     }
 }
 
+/// CPU counts the virt board and this device can support.
+enum MachineCPU {
+    /// The virt board supports up to 32 CPUs; iOS schedules guest and app
+    /// threads across the SoC, so no host core needs to be reserved.
+    static let maximum = min(32, max(1, ProcessInfo.processInfo.processorCount))
+    static let choices = Array(1...maximum)
+    static let standard = min(4, maximum)
+}
+
 // MARK: - Sample data
 
 // For previewing the UI (`--samples`): they have no files, and the next
