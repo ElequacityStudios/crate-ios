@@ -73,8 +73,8 @@ struct InstallScreen: View {
 
                 Section {
                     Picker("CPU cores", selection: $cpuCount) {
-                        ForEach(MachineCPU.choices, id: \\.self) { count in
-                            Text("\\(count) cores").tag(count)
+                        ForEach(MachineCPU.choices, id: \.self) { count in
+                            Text("\(count) cores").tag(count)
                         }
                     }
                     .pickerStyle(.menu)
