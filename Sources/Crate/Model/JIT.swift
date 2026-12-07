@@ -28,6 +28,7 @@ enum SettingsKey {
     static let jitAtLaunch = "jit.turnOnAtLaunch"
     static let codeRegionMB = "jit.codeRegionMB"
     static let installMemoryGB = "install.memoryGB"
+    static let installCPUCount = "install.cpuCount"
     static let installDiskGB = "install.diskGB"
     /// Settings > Logs: whether crate logs at all, and whether it logs its
     /// memory while a VM runs. Both on unless turned off.
