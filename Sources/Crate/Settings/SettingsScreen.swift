@@ -169,7 +169,7 @@ struct SettingsScreen: View {
         if memory.available == nil {
             return "The Simulator has no memory limit, so iOS reports nothing here. On an iPhone these come from iOS and update every few seconds."
         }
-        return "A VM's memory comes out of the available memory, up to the limit iOS sets. The increased-memory-limit entitlement raises the limit."
+        return "Available memory combines what this process can still allocate with RAM currently donated to a running VM. Donated RAM is reserved for that guest and still uses physical device memory. The increased-memory-limit entitlement raises the app process limit."
     }
 
     /// Re-reads the figures every few seconds while Settings is on screen.
