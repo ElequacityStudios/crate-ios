@@ -134,6 +134,7 @@ targets:
         # default jetsam allowance. Settings > Memory reports what it got.
         com.apple.developer.kernel.increased-memory-limit: true
         com.apple.developer.kernel.extended-virtual-addressing: true
+        com.apple.developer.kernel.increased-debugging-memory-limit: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.amendez.crate
