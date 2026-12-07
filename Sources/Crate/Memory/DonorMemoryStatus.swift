@@ -22,6 +22,12 @@ final class DonorMemoryStatus {
 
     private init() {}
 
+    /// Only a live donation contributes to the combined available-memory figure.
+    var donatedBytes: UInt64 {
+        if case .active(let bytes) = state { return UInt64(max(bytes, 0)) }
+        return 0
+    }
+
     func begin() { state = .checking }
     func unavailable() { state = .unavailable }
     func active(bytes: Int) { state = .active(bytes) }
