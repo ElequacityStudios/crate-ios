@@ -22,9 +22,14 @@ struct MemoryReport {
     /// RAM currently reserved for the running guest by Memory Donor.
     let donated: UInt64
 
-    /// The most Crate can ever hold: what it holds now plus what is left.
+    /// The app's own jetsam limit, independent of the donated mapping.
     var limit: UInt64? {
-        available.map { $0 + footprint }
+        available.map { $0 - donated + footprint }
+    }
+
+    /// Combined capacity: the app's process limit plus the active donor pool.
+    var capacity: UInt64? {
+        limit.map { $0 + donated }
     }
 
     /// Memory charged to Crate right now.
