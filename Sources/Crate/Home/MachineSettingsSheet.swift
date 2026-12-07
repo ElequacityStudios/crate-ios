@@ -18,8 +18,8 @@ struct MachineSettingsSheet: View {
             Form {
                 Section {
                     Picker("CPU cores", selection: cpuCount) {
-                        ForEach(MachineCPU.choices + (MachineCPU.choices.contains(current.cpuCount) ? [] : [current.cpuCount]), id: \\.self) { count in
-                            Text("\\(count) cores").tag(count)
+                        ForEach(MachineCPU.choices + (MachineCPU.choices.contains(current.cpuCount) ? [] : [current.cpuCount]), id: \.self) { count in
+                            Text("\(count) cores").tag(count)
                         }
                     }
                     .pickerStyle(.menu)
