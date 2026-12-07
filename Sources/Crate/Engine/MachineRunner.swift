@@ -17,6 +17,7 @@ import Observation
 /// a virtio keyboard and tablet; DisplayBridge carries frames out and input in.
 /// The network is user-mode, through libslirp (Scripts/build-slirp.sh): the
 /// guest gets 10.0.2.15 by DHCP and reaches the internet through crate.
+
 @MainActor @Observable
 final class MachineRunner {
     enum Phase: Equatable {
@@ -223,7 +224,10 @@ final class MachineRunner {
             // Donor RAM is no longer charged to this process's footprint, but
             // it still consumes physical memory. Leave 2 GiB for iOS and the app.
             let physicalBudgetMiB = max(1024, physicalMiB - 2048)
-            requestedMemoryMiB = min(min(max(vm.memoryGB, 1), 63) * 1024, physicalBudgetMiB)
+            // Virt's RAM size must be a multiple of 2 MiB. Round the physical
+            // budget down so the largest safe request is always accepted.
+            let alignedBudgetMiB = physicalBudgetMiB / 2 * 2
+            requestedMemoryMiB = min(min(max(vm.memoryGB, 1), 63) * 1024, alignedBudgetMiB)
             memoryMiB = Self.memory(askedGB: vm.memoryGB)
             kernel = files.kernel.path
             initrd = files.initrd.path
