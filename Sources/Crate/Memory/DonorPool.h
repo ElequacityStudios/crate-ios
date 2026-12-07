@@ -11,7 +11,7 @@ extern "C" {
 /// Creates a host mapping backed by a memory object made by CrateMemoryHost.
 /// Returns NULL if the extension cannot create the region or exit cleanly.
 /// The returned mapping remains valid until crate_donor_memory_free.
-void *crate_donor_memory_create(size_t bytes);
+void *crate_donor_memory_create(size_t bytes, char *error_message, size_t error_capacity);
 void crate_donor_memory_free(void *address, size_t bytes);
 
 #ifdef __cplusplus
