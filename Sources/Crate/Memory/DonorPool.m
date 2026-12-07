@@ -6,6 +6,8 @@
 #import <objc/runtime.h>
 #import <mach/mach.h>
 #import <signal.h>
+#import <stdio.h>
+#import <string.h>
 #import "DonorPool.h"
 #import "MemoryHostProtocol.h"
 
@@ -47,20 +49,31 @@ static BOOL wait_for(dispatch_semaphore_t semaphore, int64_t nanoseconds) {
         semaphore, dispatch_time(DISPATCH_TIME_NOW, nanoseconds)) == 0;
 }
 
-void *crate_donor_memory_create(size_t bytes) {
+static void donor_error(char *buffer, size_t capacity, NSString *message) {
+    if (!buffer || capacity == 0) return;
+    const char *text = message.UTF8String ?: "unknown donor error";
+    snprintf(buffer, capacity, "%s", text);
+}
+
+void *crate_donor_memory_create(size_t bytes, char *errorMessage, size_t errorCapacity) {
     @autoreleasepool {
-        if (bytes == 0 || bytes % (16 * 1024) != 0) return NULL;
-        // Do not derive the extension identifier from mainBundle: in
-        // LiveContainer that can be the container's dynamic bundle identifier,
-        // not the embedded Crate app's identifier. Resolve the actual .appex
-        // bundle that was embedded in this app instead.
+        if (errorMessage && errorCapacity) errorMessage[0] = '\0';
+        if (bytes == 0 || bytes % (16 * 1024) != 0) {
+            donor_error(errorMessage, errorCapacity,
+                        [NSString stringWithFormat:@"invalid donor size: %zu bytes (must be a nonzero multiple of 16 KiB)", bytes]);
+            return NULL;
+        }
+
+        // Resolve the embedded extension from the app bundle. LiveContainer's
+        // mainBundle identifier can be rewritten, so do not derive it here.
         NSString *identifier = nil;
         NSURL *pluginsURL = NSBundle.mainBundle.builtInPlugInsURL;
+        NSError *directoryError = nil;
         NSArray<NSURL *> *plugins = pluginsURL
             ? [[NSFileManager defaultManager] contentsOfDirectoryAtURL:pluginsURL
                                             includingPropertiesForKeys:nil
                                                                options:NSDirectoryEnumerationSkipsHiddenFiles
-                                                                 error:nil]
+                                                                 error:&directoryError]
             : @[];
         for (NSURL *url in plugins) {
             if (![url.pathExtension isEqualToString:@"appex"]) continue;
@@ -72,17 +85,30 @@ void *crate_donor_memory_create(size_t bytes) {
             }
         }
         if (!identifier) {
-            NSLog(@"[crate-memory] no embedded .appex ending in .MemoryHost under %@",
-                  pluginsURL.path ?: @"(no PlugIns directory)");
+            NSString *reason = directoryError
+                ? directoryError.localizedDescription
+                : (pluginsURL ? @"no embedded .appex ending in .MemoryHost was found"
+                              : @"main bundle has no PlugIns directory");
+            donor_error(errorMessage, errorCapacity,
+                        [NSString stringWithFormat:@"extension discovery failed at %@: %@",
+                         pluginsURL.path ?: @"(missing)", reason]);
             return NULL;
         }
 
         Class<CrateNSExtensionClass> cls =
             (Class<CrateNSExtensionClass>)NSClassFromString(@"NSExtension");
+        if (!cls) {
+            donor_error(errorMessage, errorCapacity,
+                        @"NSExtension private class is unavailable in this process");
+            return NULL;
+        }
+        NSError *extensionError = nil;
         id<CrateNSExtension> extension =
-            [cls extensionWithIdentifier:identifier error:nil];
+            [cls extensionWithIdentifier:identifier error:&extensionError];
         if (!extension) {
-            NSLog(@"[crate-memory] cannot find embedded extension %@", identifier);
+            donor_error(errorMessage, errorCapacity,
+                        [NSString stringWithFormat:@"could not instantiate %@: %@",
+                         identifier, extensionError.localizedDescription ?: @"NSExtension returned nil without an error"]);
             return NULL;
         }
 
@@ -108,10 +134,22 @@ void *crate_donor_memory_create(size_t bytes) {
             dispatch_semaphore_signal(started);
         }];
 
-        if (!wait_for(started, timeout) || !request ||
-            !wait_for(delegate.connected, timeout)) {
-            NSLog(@"[crate-memory] extension did not start or connect");
-            if (request) [extension cancelExtensionRequestWithIdentifier:request];
+        if (!wait_for(started, timeout)) {
+            donor_error(errorMessage, errorCapacity,
+                        @"extension launch timed out waiting for beginExtensionRequest completion (15 s)");
+            [listener invalidate];
+            return NULL;
+        }
+        if (!request) {
+            donor_error(errorMessage, errorCapacity,
+                        @"extension launch completed without a request identifier");
+            [listener invalidate];
+            return NULL;
+        }
+        if (!wait_for(delegate.connected, timeout)) {
+            donor_error(errorMessage, errorCapacity,
+                        @"Memory Host launched but did not establish its NSXPC connection within 15 s");
+            [extension cancelExtensionRequestWithIdentifier:request];
             [listener invalidate];
             return NULL;
         }
@@ -119,19 +157,37 @@ void *crate_donor_memory_create(size_t bytes) {
         NSXPCConnection *connection = delegate.connection;
         dispatch_semaphore_t created = dispatch_semaphore_create(0);
         __block mach_port_t entry = MACH_PORT_NULL;
+        __block int createResult = KERN_FAILURE;
+        __block BOOL xpcFailed = NO;
         id<CrateMemoryHostServer> proxy =
             [connection remoteObjectProxyWithErrorHandler:^(NSError *error) {
-                NSLog(@"[crate-memory] XPC error: %@", error);
+                xpcFailed = YES;
+                donor_error(errorMessage, errorCapacity,
+                            [NSString stringWithFormat:@"NSXPC createRegion call failed: %@",
+                             error.localizedDescription ?: @"unknown XPC error"]);
                 dispatch_semaphore_signal(created);
             }];
         [proxy createRegion:bytes reply:^(xpc_object_t handle, int result) {
+            createResult = result;
             if (result == KERN_SUCCESS && handle)
                 entry = xpc_dictionary_copy_mach_send(handle, "entry");
             dispatch_semaphore_signal(created);
         }];
 
-        if (!wait_for(created, timeout) || entry == MACH_PORT_NULL) {
-            NSLog(@"[crate-memory] extension could not create %zu bytes", bytes);
+        if (!wait_for(created, timeout)) {
+            donor_error(errorMessage, errorCapacity,
+                        @"timed out waiting for Memory Host to create the Mach memory object (15 s)");
+            [extension cancelExtensionRequestWithIdentifier:request];
+            [connection invalidate];
+            [listener invalidate];
+            return NULL;
+        }
+        if (xpcFailed || entry == MACH_PORT_NULL) {
+            if (!xpcFailed) {
+                donor_error(errorMessage, errorCapacity,
+                            [NSString stringWithFormat:@"Memory Host createRegion failed: kern_return_t=%d (%s)",
+                             createResult, mach_error_string(createResult)]);
+            }
             [extension cancelExtensionRequestWithIdentifier:request];
             [connection invalidate];
             [listener invalidate];
@@ -145,7 +201,9 @@ void *crate_donor_memory_create(size_t bytes) {
             VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE);
         mach_port_deallocate(mach_task_self(), entry);
         if (kr != KERN_SUCCESS) {
-            NSLog(@"[crate-memory] mapping donated RAM failed: %d", kr);
+            donor_error(errorMessage, errorCapacity,
+                        [NSString stringWithFormat:@"mach_vm_map of donated %zu MiB failed: %d (%s)",
+                         bytes >> 20, kr, mach_error_string(kr)]);
             [extension cancelExtensionRequestWithIdentifier:request];
             [connection invalidate];
             [listener invalidate];
@@ -164,14 +222,16 @@ void *crate_donor_memory_create(size_t bytes) {
                 [extension _kill:SIGKILL];
                 gone = wait_for(exited, 2 * NSEC_PER_SEC);
             }
-            NSLog(@"[crate-memory] extension pid %d forced to exit: %@", pid,
-                  gone ? @"exited" : @"no exit notification");
+            NSLog(@"[crate-memory] extension pid %d forced to exit: %@",
+                  pid, gone ? @"exited" : @"no exit notification");
         }
         [connection invalidate];
         [listener invalidate];
 
         if (!replied || !gone) {
-            NSLog(@"[crate-memory] donor process did not exit cleanly; refusing RAM");
+            donor_error(errorMessage, errorCapacity,
+                        [NSString stringWithFormat:@"donor process did not exit cleanly (exit reply=%@, interruption notification=%@)",
+                         replied ? @"yes" : @"no", gone ? @"yes" : @"no"]);
             mach_vm_deallocate(mach_task_self(), address, bytes);
             return NULL;
         }
