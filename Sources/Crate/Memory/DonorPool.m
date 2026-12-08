@@ -11,7 +11,7 @@
 #import "DonorPool.h"
 #import "MemoryHostProtocol.h"
 
-@protocol CrateNSExtensionClass
+@protocol CrateNSExtensionClass <NSObject>
 + (id)extensionWithIdentifier:(NSString *)identifier error:(NSError **)error;
 + (id)extensionWithIdentifier:(NSString *)identifier
   excludingDisabledExtensions:(BOOL)exclude
