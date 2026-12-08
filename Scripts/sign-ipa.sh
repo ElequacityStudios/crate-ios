@@ -27,7 +27,8 @@ set -euo pipefail
 
 BUNDLE_ID="${BUNDLE_ID:-com.amendez.crate}"
 HELPER_ID="$BUNDLE_ID.jithelper"
-MEMORY_ENTITLEMENTS="com.apple.developer.kernel.increased-memory-limit com.apple.developer.kernel.extended-virtual-addressing"
+MEMORY_HOST_ID="$BUNDLE_ID.MemoryHost"
+MEMORY_ENTITLEMENTS="com.apple.developer.kernel.increased-memory-limit com.apple.developer.kernel.extended-virtual-addressing com.apple.developer.kernel.increased-debugging-memory-limit"
 
 IPA="$(cd "$(dirname "${1:?usage: BUNDLE_ID=com.you.crate $0 IPA [--install DEVICE]}")" && pwd)/$(basename "$1")"
 DEVICE=""
@@ -105,18 +106,23 @@ entitlements_for() {
 ditto -x -k "$IPA" "$WORK/ipa"
 APP="$(echo "$WORK"/ipa/Payload/*.app)"
 HELPER="$APP/PlugIns/CrateJITHelper.appex"
+MEMORY_HOST="$APP/PlugIns/CrateMemoryHost.appex"
 [ -d "$HELPER" ] || { echo "no CrateJITHelper.appex in $IPA" >&2; exit 1; }
+[ -d "$MEMORY_HOST" ] || { echo "no CrateMemoryHost.appex in $IPA" >&2; exit 1; }
 
 app_profile="${PROFILE:-$(profile_for "$BUNDLE_ID")}"
 TEAM="$(profile_value "$app_profile" TeamIdentifier.0)"
 helper_profile="${HELPER_PROFILE:-$(profile_for "$HELPER_ID" "$TEAM")}"
+memory_host_profile="${MEMORY_HOST_PROFILE:-$(profile_for "$MEMORY_HOST_ID" "$TEAM")}"
 IDENTITY="${IDENTITY:-$(identity_for "$app_profile")}"
 echo "app:    $BUNDLE_ID, $(profile_value "$app_profile" Name) (team $TEAM)"
-echo "helper: $HELPER_ID, $(profile_value "$helper_profile" Name)"
+echo "helper:      $HELPER_ID, $(profile_value "$helper_profile" Name)"
+echo "memory host: $MEMORY_HOST_ID, $(profile_value "$memory_host_profile" Name)"
 
 # The bundle IDs the profiles are for, in place of the ones the IPA was built with.
 plutil -replace CFBundleIdentifier -string "$BUNDLE_ID" "$APP/Info.plist"
 plutil -replace CFBundleIdentifier -string "$HELPER_ID" "$HELPER/Info.plist"
+plutil -replace CFBundleIdentifier -string "$MEMORY_HOST_ID" "$MEMORY_HOST/Info.plist"
 
 # codesign, quiet unless it fails.
 sign() {
@@ -131,6 +137,9 @@ done
 entitlements_for "$HELPER_ID" "$helper_profile"
 cp "$helper_profile" "$HELPER/embedded.mobileprovision"
 sign --entitlements "$WORK/$HELPER_ID.entitlements" "$HELPER"
+entitlements_for "$MEMORY_HOST_ID" "$memory_host_profile" memory
+cp "$memory_host_profile" "$MEMORY_HOST/embedded.mobileprovision"
+sign --entitlements "$WORK/$MEMORY_HOST_ID.entitlements" "$MEMORY_HOST"
 entitlements_for "$BUNDLE_ID" "$app_profile" memory
 cp "$app_profile" "$APP/embedded.mobileprovision"
 sign --entitlements "$WORK/$BUNDLE_ID.entitlements" "$APP"

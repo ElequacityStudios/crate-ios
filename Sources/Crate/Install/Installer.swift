@@ -40,11 +40,11 @@ final class Installer {
         }
     }
 
-    func install(_ image: CatalogImage, memoryGB: Int, diskGB: Int, owner: SeedDisk,
+    func install(_ image: CatalogImage, cpuCount: Int, memoryGB: Int, diskGB: Int, owner: SeedDisk,
                  into store: MachineStore) {
         guard !isBusy else { return }
         self.image = image
-        let machine = image.machine(memoryGB: memoryGB, diskGB: diskGB)
+        let machine = image.machine(cpuCount: cpuCount, memoryGB: memoryGB, diskGB: diskGB)
         let files = GuestFiles(for: machine)
         phase = .downloading(done: 0, total: image.downloadBytes)
         AppLog.write("install: \(image.id) \(image.version) as \(machine.id), "

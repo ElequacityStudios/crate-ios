@@ -19,18 +19,30 @@ struct MemoryReport {
     /// Simulator, which has no jetsam limit and reports 0.
     let available: UInt64?
 
-    /// The most Crate can ever hold: what it holds now plus what is left.
+    /// RAM currently reserved for the running guest by Memory Donor.
+    let donated: UInt64
+
+    /// The app's own jetsam limit, independent of the donated mapping.
     var limit: UInt64? {
-        available.map { $0 + footprint }
+        available.map { $0 - donated + footprint }
+    }
+
+    /// Combined capacity: the app's process limit plus the active donor pool.
+    var capacity: UInt64? {
+        limit.map { $0 + donated }
     }
 
     /// Memory charged to Crate right now.
     let footprint: UInt64
 
-    init() {
+    init(donatedBytes: UInt64 = 0) {
         physical = ProcessInfo.processInfo.physicalMemory
+        donated = donatedBytes
         let free = UInt64(os_proc_available_memory())
-        available = free == 0 ? nil : free
+        // os_proc_available_memory reports only what this process may still
+        // allocate. Include the separate donor mapping so Settings shows the
+        // combined capacity available to Crate and its running guest.
+        available = free == 0 ? nil : free + donatedBytes
         footprint = Self.currentFootprint()
     }
 

@@ -16,6 +16,7 @@ struct SettingsScreen: View {
     @AppStorage(SettingsKey.vulkanDriver) private var vulkanDriver = VulkanDriver.kosmicKrisp.rawValue
 
     @State private var memory = MemoryReport()
+    @State private var donorStatus = DonorMemoryStatus.shared
     @State private var logURL: URL?
     @ScaledMetric(relativeTo: .body) private var statusDotSize = 9
 
@@ -133,14 +134,25 @@ struct SettingsScreen: View {
         Section {
             LabeledContent("Increased limit",
                            value: memory.hasIncreasedLimit ? "Yes" : "No")
+            LabeledContent("Memory Donor", value: donorStatus.title)
+            Text(donorStatus.detail)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
             LabeledContent("Memory limit") {
                 Text(memory.limit.map { Format.memory($0) } ?? "Not reported")
                     .monospacedDigit()
             }
             LabeledContent("Available memory") {
-                Text(memory.available.map { Format.memory($0, decimals: 2) } ?? "Not reported")
-                    .monospacedDigit()
-                    .contentTransition(.numericText())
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(memory.available.map { Format.memory($0, decimals: 2) } ?? "Not reported")
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                    if memory.donated > 0 {
+                        Text("Includes \(Format.memory(memory.donated)) donated to VM")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
             LabeledContent("Total memory") {
                 Text(Format.memory(memory.physical))
@@ -157,13 +169,13 @@ struct SettingsScreen: View {
         if memory.available == nil {
             return "The Simulator has no memory limit, so iOS reports nothing here. On an iPhone these come from iOS and update every few seconds."
         }
-        return "A VM's memory comes out of the available memory, up to the limit iOS sets. The increased-memory-limit entitlement raises the limit."
+        return "Available memory combines what this process can still allocate with RAM currently donated to a running VM. Donated RAM is reserved for that guest and still uses physical device memory. The increased-memory-limit entitlement raises the app process limit."
     }
 
     /// Re-reads the figures every few seconds while Settings is on screen.
     private func refreshMemory() async {
         while !Task.isCancelled {
-            withAnimation { memory = MemoryReport() }
+            withAnimation { memory = MemoryReport(donatedBytes: donorStatus.donatedBytes) }
             try? await Task.sleep(for: .seconds(3))
         }
     }

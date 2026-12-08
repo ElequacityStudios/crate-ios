@@ -16,6 +16,7 @@ struct InstallScreen: View {
     @State private var catalog = CatalogState.loading
     @State private var selectedID: String?
     @AppStorage(SettingsKey.installMemoryGB) private var memoryGB = 6
+    @AppStorage(SettingsKey.installCPUCount) private var cpuCount = MachineCPU.standard
     /// The size last picked, which may not be one this image or device offers:
     /// `diskGB` is the one that's used.
     @AppStorage(SettingsKey.installDiskGB) private var pickedDiskGB = DiskSize.standard
@@ -69,6 +70,20 @@ struct InstallScreen: View {
             List {
                 imagesSection
                     .disabled(installer.isBusy)
+
+                Section {
+                    Picker("CPU cores", selection: $cpuCount) {
+                        ForEach(MachineCPU.choices, id: \.self) { count in
+                            Text("\(count) cores").tag(count)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                } header: {
+                    Text("CPU Cores")
+                } footer: {
+                    Text("The number of virtual CPU cores Linux sees. More cores can help parallel workloads, but share the iPhone CPU with crate and iOS. You can change this later in VM settings.")
+                }
+                .disabled(installer.isBusy)
 
                 Section {
                     Picker("Memory limit", selection: $memoryGB) {
@@ -125,7 +140,7 @@ struct InstallScreen: View {
                 if let selected {
                     AccountSheet(image: selected) { owner in
                         askingForAccount = false
-                        installer.install(selected, memoryGB: memoryGB, diskGB: diskGB, owner: owner, into: store)
+                        installer.install(selected, cpuCount: cpuCount, memoryGB: memoryGB, diskGB: diskGB, owner: owner, into: store)
                     }
                 }
             }
@@ -185,7 +200,7 @@ struct InstallScreen: View {
 
     private var memoryFooter: String {
         var text = "The most memory the VM may use. You can change it later in the VM's settings."
-        if let limit = MemoryReport().limit, UInt64(memoryGB) << 30 > limit {
+        if let limit = MemoryReport(donatedBytes: DonorMemoryStatus.shared.donatedBytes).capacity, UInt64(memoryGB) << 30 > limit {
             text += " crate can only claim \(Format.memory(limit)) on this \(UIDevice.current.localizedModel), so the VM gets less."
         }
         return text

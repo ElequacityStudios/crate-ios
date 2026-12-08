@@ -17,6 +17,19 @@ struct MachineSettingsSheet: View {
         NavigationStack {
             Form {
                 Section {
+                    Picker("CPU cores", selection: cpuCount) {
+                        ForEach(MachineCPU.choices + (MachineCPU.choices.contains(current.cpuCount) ? [] : [current.cpuCount]), id: \.self) { count in
+                            Text("\(count) cores").tag(count)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                } header: {
+                    Text("CPU Cores")
+                } footer: {
+                    Text("The number of virtual CPU cores Linux sees. A change applies the next time the VM starts. More cores can help parallel workloads, but share the iPhone CPU with crate and iOS.")
+                }
+
+                Section {
                     Picker("Memory limit", selection: memoryGB) {
                         ForEach(memoryChoices, id: \.self) { gb in
                             Text("\(gb) GB").tag(gb)
@@ -66,11 +79,21 @@ struct MachineSettingsSheet: View {
         Set(InstallScreen.memoryChoices + [current.memoryGB]).sorted()
     }
 
+    private var cpuCount: Binding<Int> {
+        Binding(
+            get: { current.cpuCount },
+            set: { count in
+                var changed = current
+                changed.cpuCount = count
+                store.update(changed)
+            })
+    }
+
     /// The guest learns its memory as it boots, so a change waits for the next
     /// start: a running VM keeps what it started with.
     private var memoryFooter: String {
         var text = "The most memory the VM may use. A change applies the next time the VM starts."
-        if let limit = MemoryReport().limit, UInt64(current.memoryGB) << 30 > limit {
+        if let limit = MemoryReport(donatedBytes: DonorMemoryStatus.shared.donatedBytes).capacity, UInt64(current.memoryGB) << 30 > limit {
             text += " crate can only claim \(Format.memory(limit)) on this \(UIDevice.current.localizedModel), so the VM gets less."
         }
         return text

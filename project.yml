@@ -24,6 +24,8 @@ targets:
         excludes:
           - Info.plist
           - Crate.entitlements
+          - MemoryHost-Info.plist
+          - MemoryHost.entitlements
       # Settings > Acknowledgements shows them.
       - path: LICENSE
         buildPhase: resources
@@ -81,6 +83,8 @@ targets:
           - audio
     dependencies:
       - target: CrateJITHelper
+      - target: CrateMemoryHost
+        embed: true
       # idevice, built from source by Scripts/build-idevice.sh: pairing on the iPhone.
       - framework: Frameworks/IDevice.xcframework
         embed: false
@@ -130,6 +134,7 @@ targets:
         # default jetsam allowance. Settings > Memory reports what it got.
         com.apple.developer.kernel.increased-memory-limit: true
         com.apple.developer.kernel.extended-virtual-addressing: true
+        com.apple.developer.kernel.increased-debugging-memory-limit: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.amendez.crate
@@ -207,6 +212,48 @@ targets:
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]: $(PROJECT_DIR)/Frameworks/StikJIT.xcframework/ios-arm64
         OTHER_LDFLAGS[sdk=iphoneos*]: -framework StikJIT
+        CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]: NO
+        CODE_SIGNING_REQUIRED[sdk=iphonesimulator*]: NO
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+
+  # Memory donor: an app-type extension that creates a named Mach memory
+  # object, passes its memory entry to the app, then exits so its pages are
+  # not charged to the VM process's physical footprint.
+  CrateMemoryHost:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Sources/MemoryHost
+    info:
+      path: Resources/MemoryHost-Info.plist
+      properties:
+        CFBundleDisplayName: crate Memory Host
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.ar.viewer
+          NSExtensionPrincipalClass: CrateMemoryHostHandler
+          NSExtensionContextClass: NSExtensionContext
+          NSExtensionContextHostClass: NSExtensionContext
+          NSExtensionAttributes:
+            NSExtensionActivationRule: FALSEPREDICATE
+        XPCService:
+          ServiceType: Application
+          _MultipleInstances: true
+          _ProcessType: App
+    entitlements:
+      path: Resources/MemoryHost.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.amendez.crate.MemoryHost
+        DEVELOPMENT_TEAM: L29MY952CB
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY[sdk=iphoneos*]: Apple Development
+        MARKETING_VERSION: "0.2.1"
+        CURRENT_PROJECT_VERSION: "8"
+        SWIFT_VERSION: "5.0"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]: NO
         CODE_SIGNING_REQUIRED[sdk=iphonesimulator*]: NO
         EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
