@@ -13,6 +13,9 @@
 
 @protocol CrateNSExtensionClass
 + (id)extensionWithIdentifier:(NSString *)identifier error:(NSError **)error;
++ (id)extensionWithIdentifier:(NSString *)identifier
+  excludingDisabledExtensions:(BOOL)exclude
+                         error:(NSError **)error;
 @end
 
 @protocol CrateNSExtension <NSObject>
@@ -102,15 +105,36 @@ void *crate_donor_memory_create(size_t bytes, char *errorMessage, size_t errorCa
                         @"NSExtension private class is unavailable in this process");
             return NULL;
         }
+        // LiveContainer's helper-process bridge implements the explicit
+        // excludingDisabledExtensions factory. Prefer it so a guest extension
+        // that is not registered with SpringBoard can still be resolved by
+        // LiveContainer's guest-extension hook. Passing NO includes disabled
+        // extensions; the hook resolves the embedded appex inside the guest.
         NSError *extensionError = nil;
-        id<CrateNSExtension> extension =
-            [cls extensionWithIdentifier:identifier error:&extensionError];
+        id<CrateNSExtension> extension = nil;
+        SEL extendedFactory =
+            @selector(extensionWithIdentifier:excludingDisabledExtensions:error:);
+        if ([cls respondsToSelector:extendedFactory]) {
+            extension = [cls extensionWithIdentifier:identifier
+                         excludingDisabledExtensions:NO
+                                                error:&extensionError];
+        }
+        // Older iOS / helper-process implementations may only expose the
+        // original factory. Keep that path as a compatibility fallback.
+        if (!extension) {
+            NSError *fallbackError = nil;
+            extension = [cls extensionWithIdentifier:identifier error:&fallbackError];
+            if (!extension && fallbackError) extensionError = fallbackError;
+        }
         if (!extension) {
             donor_error(errorMessage, errorCapacity,
-                        [NSString stringWithFormat:@"could not instantiate %@: %@",
-                         identifier, extensionError.localizedDescription ?: @"NSExtension returned nil without an error"]);
+                        [NSString stringWithFormat:@"could not resolve guest extension %@ at %@: %@",
+                         identifier, pluginsURL.path ?: @"(missing)",
+                         extensionError.localizedDescription ?: @"both NSExtension factories returned nil without an error; LiveContainer did not resolve this embedded extension"]);
             return NULL;
         }
+        NSLog(@"[crate-memory] resolved %@ as %@",
+              identifier, NSStringFromClass([extension class]));
 
         const int64_t timeout = 15 * NSEC_PER_SEC;
         dispatch_semaphore_t exited = dispatch_semaphore_create(0);
