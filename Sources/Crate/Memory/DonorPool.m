@@ -114,7 +114,7 @@ void *crate_donor_memory_create(size_t bytes, char *errorMessage, size_t errorCa
         id<CrateNSExtension> extension = nil;
         SEL extendedFactory =
             @selector(extensionWithIdentifier:excludingDisabledExtensions:error:);
-        if ([cls respondsToSelector:extendedFactory]) {
+        if (class_respondsToSelector((Class)cls, extendedFactory)) {
             extension = [cls extensionWithIdentifier:identifier
                          excludingDisabledExtensions:NO
                                                 error:&extensionError];
